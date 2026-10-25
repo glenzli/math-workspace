@@ -1,7 +1,7 @@
 ---
 vasm:
   alias: math-workspace-usage
-  intent: "Document math-workspace syntax, command workflow, configuration, graph, migration, and chapter-subset PDF publication."
+  intent: "Document math-workspace syntax, command workflow, configuration, graph, migration, and scoped PDF, source, Lean and repository publication."
   compile:
     format: informational
     targetLangs: ["en", "zh-CN"]
@@ -310,7 +310,7 @@ math-workspace serve
 - 可切换并在本机记忆的源码块起始行号；
 - 源文件改动后的实时刷新。
 
-右上角直接提供“Lean 对照”和“目录”，以及“查阅”“审阅”“版本与出版”“设置”四个分类图标。“查阅”提供定义和符号，“审阅”提供命题审阅和符号审计，“版本与出版”提供版本记录和 PDF 出版，“设置”提供界面语言、外观、源码行号、未提交修改和字号调整。会话内嵌阅读器可用“全屏阅读”移到宿主侧栏；侧栏中提供“在浏览器阅读”，打开独立的本地阅读页并保留当前页和滚动位置，关闭侧栏不影响浏览器阅读。分类图标通过悬停提示和无障碍名称说明用途，菜单内显示功能名称。菜单支持方向键切换、Home / End 跳到首尾，以及 Escape 关闭并返回对应分类入口。
+右上角直接提供“Lean 对照”和“目录”，以及“查阅”“审阅”“版本与出版”“设置”四个分类图标。“查阅”提供定义和符号，“审阅”提供命题审阅和符号审计，“版本与出版”提供版本记录和作品发布，“设置”提供界面语言、外观、源码行号、未提交修改和字号调整。会话内嵌阅读器可用“全屏阅读”移到宿主侧栏；侧栏中提供“在浏览器阅读”，打开独立的本地阅读页并保留当前页和滚动位置，关闭侧栏不影响浏览器阅读。分类图标通过悬停提示和无障碍名称说明用途，菜单内显示功能名称。菜单支持方向键切换、Home / End 跳到首尾，以及 Escape 关闭并返回对应分类入口。
 
 符号审计由用户显式启动，结合原文核对同形记号的含义冲突，也按已有语义和结构线索发现异形记号的复用候选。模型会区分“复用建议”与“保留区分”：一般对象的特化不自动要求换字母，局部变量也不因此成为全书保留字母；证书、最优值、上界等数学角色仍需区分。报告中的简化建议需权衡公式长度、重复使用收益与额外记忆负担，低频本身不构成删除理由；提取结果和表面匹配也不构成可靠的使用计数。候选发现并非完整语义或绑定分析；修饰惯例以项目上下文为准，报告保留来源供人工判断，不自动改写正文或形式化声明。审查规则升级只使旧归并报告过期，未变化的逐章提取缓存仍可复用。
 
@@ -765,7 +765,7 @@ Lean 项目的 `root` 与 `sourceRoots` 都相对于 Math Workspace 项目根；
 
 ## 按章节发布 PDF
 
-需要逐步发布同一部书时，在 Reader 的“版本与出版 → PDF 出版”新建或继续已有方案。选择本版的卷和章节，在“版面与信息”的“项目公共信息”维护作品信息；本版只单独设置需要覆盖的字段、版本、日期与 DOI。网站、仓库和每位作者的本名、别名、ORCID、机构均可编辑。先审阅收录范围、实际使用的元信息、未收录页与跨范围引用，再生成、预览和下载实际 PDF；Zenodo 的草稿上传与正式发布是之后分别启动的动作。
+需要逐步发布同一部书时，在 Reader 的“版本与出版 → 作品发布”新建或继续已有方案。选择本版的卷和章节，在“版面与信息”的“项目公共信息”维护作品信息；本版只单独设置需要覆盖的字段、版本、日期与 DOI。网站、仓库和每位作者的本名、别名、ORCID、机构均可编辑。先审阅收录范围、实际使用的元信息、未收录页与跨范围引用，再生成、预览和下载实际 PDF；仓库发布、Zenodo 的草稿上传与正式发布是之后分别启动的动作。
 
 发布方案保存选择与元数据，不改写原稿。正文保留整书原有的章号与对象编号；选取第 3、5 章不会改成第 1、2 章。成品顺序为封面、出版信息、前文、目录、所选正文、后文，以及部分发布默认附上的“未完待续 / To be continued”声明；目录和声明可按方案关闭。范围外引用会列入审阅，不会因此自动加入其他章节。
 
@@ -891,6 +891,47 @@ math-workspace publication status book
 构建依赖本机 Pandoc 与 LaTeX 引擎，默认使用 `xelatex`；中文出版方案未指定 `pdf.documentClass` 时使用 `ctexart`，需要本机 TeX 发行版提供 CTeX。macOS 已有可读取的系统宋体时复用该字体，否则使用 TeX 的 Fandol；所选字体及其文件信息记录在构建工具信息中，不安装或复制字体。显式文档类与英文默认保持原设置。`inspect` 显示工具是否可用。工具缺失时可先保存和审阅方案，安装完成后再生成 PDF。
 
 每次构建保存在 `.math-workspace/publications/builds/<id>/<build-id>/`，包含 `publication.pdf`、`compiled.md`、`manifest.json`、`citation.json`、`checksums.sha256` 和构建记录 `build.json`。Reader 可预览、下载 PDF，并取得本版清单和引用信息。清单记录收录与未收录范围、源输入摘要、DOI 状态和产物校验值；构建记录还保留 PDF 的 SHA-256。预览时核对封面、前后文、目录、编号、图片、范围外引用和 DOI，确认的是这份构建的实际文件。PDF 的 DOI 来源说明不是实时登记状态，请到对应平台记录核对。清单建立来源绑定，不是原稿签名、数学正确性或 Lean 证明覆盖的认证；学术留档仍使用独立的 `archive` 流程。
+
+### 完整发布文件与公开仓库
+
+新方案默认启用“准备完整发布文件”。在“版面与信息 → 本版文件与公开范围”选择 Lean 工程和额外公开文件，并可配置一个仓库目标。旧方案未设置 `delivery` 时继续只生成 PDF；可以显式开启完整发布。完整指本版选定的范围，可以是持续作品的部分章节或卷。
+
+```json
+{
+  "delivery": {
+    "extraFiles": ["LICENSE"],
+    "leanProjects": ["formal-book"],
+    "repository": {
+      "provider": "github",
+      "url": "https://github.com/example/book.git",
+      "branch": "main",
+      "tag": "v0.1.0",
+      "directory": "editions/v0.1.0",
+      "tokenEnv": "GITHUB_TOKEN"
+    }
+  }
+}
+```
+
+完整构建还生成 `source.zip`、可选的 `lean.zip`、`verification.json`、`CITATION.cff`、`release.json` 和 `checksums.sha256`。`release.json` 是可公开清单，只列本版公开输入与产物；内部的 `manifest.json` 还保存编号所需的其他稿件信息，不加入公开文件集。额外文件必须逐个声明，不能选择整个目录、Git 内部文件、凭据或构建缓存。审阅页列出实际文件；未选稿件不会仅因跨章链接而进入公开包。
+
+源码包包含本版原稿与资源、保持已审阅编号的 `compiled.md`、`PUBLICATION.json` 和重建脚本。解压到独立目录，在明确安装记录的 Math Workspace、Pandoc/TeX 后运行 `node build-pdf.mjs`。Lean 包收录所选工程的 Lean 源码、`lean-toolchain`、Lake 配置、锁定 manifest 及工作区内的路径依赖。远端依赖必须锁定 Git 提交，不携带 `.lake` 缓存；工作区外的路径依赖需要先整理为可公开依赖。明确安装所需工具链后，可运行 `node rebuild-lean.mjs`；该脚本不安装工具链，Lake 可能按 manifest 获取锁定的远端依赖。
+
+验证报告分别记录 Lean 锚点覆盖、与当前项目输入匹配的既有构建证据和人工对应审阅。缺失、过期及未通过状态保留；生成文件不启动 Lean，不安装依赖，也不把已有构建证据表述为分发包已重新构建或整书数学正确。
+
+仓库目标支持 `github`、`gitlab` 与普通 `git` 镜像。先“查看仓库同步差异”，核对 URL、分支、标签和文件，再明确确认“提交并发布到仓库”。操作在独立临时 Git 仓库中准备提交，保留目标中其他文件，不修改写作仓库的工作区或索引；每版使用新目录和新标签。推送不覆盖历史，分支与标签一起提交。GitHub/GitLab 的 PDF、源码包与报告放入 Release 附件；普通 Git 镜像将这些文件明确放在本版的 `artifacts/` 中。
+
+Git 推送使用本机已配置的连接。托管附件默认从服务进程的 `GITHUB_TOKEN` 或 `GITLAB_TOKEN` 读取凭据，页面不接收令牌值；插件转发这两个默认环境变量。自定义 `tokenEnv` 还需单独配置宿主转发。服务端不会因查看方案自动推送或发布。
+
+```bash
+math-workspace publication review-repository book --build <build-id> --manifest-sha256 <build.manifestSha256>
+math-workspace publication publish-repository book --build <build-id> --manifest-sha256 <同一摘要> --fingerprint <同步差异的 fingerprint>
+math-workspace publication verify-repository book --build <build-id> --manifest-sha256 <同一摘要>
+```
+
+完整方案的 Zenodo `review-upload`、`upload`、`publish` 同时需要 `--manifest-sha256 <build.manifestSha256>`，上传并核验同一份完整文件集。Reader 显示各目标独立状态；仓库已成功而 Zenodo 尚未发布时保留实际进度。结果未知时先读取原记录再续接，保留原标签、记录及已确认附件，不创建第二个作品或覆盖既有文件。开启 GitHub → Zenodo 自动归档时，应接入自动生成的记录后继续同一作品。
+
+发布后分别执行仓库和 Zenodo 核验。仓库核验重新读取标签和完整源文件树，GitHub/GitLab 附件通过匿名下载逐个核对字节；Zenodo 核验读取公开记录、下载每一项文件，并独立检查 DOI。已发布回执与公开核验通过分别显示，单一目标成功不会冒充整套发布已验收。
 
 ### 手填 DOI
 

@@ -1,6 +1,6 @@
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
-import type { PublicationArtifact, PublicationBuild, PublicationProfile, PublicationProfileRecord, PublicationRemoteState, PublicationVerification } from './types';
+import type { PublicationArtifact, PublicationBuild, PublicationProfile, PublicationProfileRecord, PublicationRemoteState, PublicationVerification, PublicationRepositoryState } from './types';
 
 const fs = require('node:fs/promises');
 export const sha256 = (value: any): string => crypto.createHash('sha256').update(value).digest('hex');
@@ -141,15 +141,23 @@ export class PublicationStore {
         return value;
     }
     async artifact(id: string, release: string, name: PublicationArtifact): Promise<any> {
-        if (!['publication.pdf', 'compiled.md', 'manifest.json', 'citation.json'].includes(name)) throw new Error('Unknown publication artifact.');
         const build = await this.build(id, release);
+        if (!['publication.pdf', 'compiled.md', 'manifest.json', 'citation.json'].includes(name) && !build.publicArtifacts?.includes(name)) throw new Error('Unknown publication artifact.');
         const bytes = await fs.readFile(await this.directory(`builds/${publicationId(id)}/${buildId(release)}/${name}`));
-        const expected = name === 'publication.pdf' ? build.pdfSha256 : name === 'compiled.md' ? build.markdownSha256 : name === 'manifest.json' ? build.manifestSha256 : undefined;
+        const expected = name === 'publication.pdf' ? build.pdfSha256 : name === 'compiled.md' ? build.markdownSha256 : name === 'manifest.json' ? build.manifestSha256 : name === 'checksums.sha256' ? build.checksumsSha256 : undefined;
         if (expected && sha256(bytes) !== expected) throw new Error('The immutable publication artifact changed.');
-        if (name === 'citation.json') {
+        if (!expected) {
             const manifest = JSON.parse((await this.artifact(id, release, 'manifest.json')).toString('utf8'));
             if (sha256(bytes) !== manifest.artifacts[name]?.sha256) throw new Error('The immutable publication artifact changed.');
         }
         return bytes;
+    }
+    async repository(id: string, release: string): Promise<PublicationRepositoryState | null> {
+        const value = await optionalJson(await this.directory(`repositories/${publicationId(id)}/${buildId(release)}.json`));
+        if (value && (value.schema !== 'math-workspace.publication-repository/v1' || value.profileId !== id || value.buildId !== release)) throw new Error('Invalid repository publication state.');
+        return value;
+    }
+    async writeRepository(value: PublicationRepositoryState): Promise<void> {
+        await atomicJson(this.root, `${this.relativeDirectory}/repositories/${publicationId(value.profileId)}/${buildId(value.buildId)}.json`, value);
     }
 }

@@ -15,6 +15,7 @@ const hash = (bytes, algorithm = 'sha256') => createHash(algorithm).update(bytes
 const clone = value => JSON.parse(JSON.stringify(value));
 
 class MockZenodo {
+    fileBytes = new Map();
     records = new Map(); calls = []; next = 101; unknownCreate = false; unknownUpload = false; unknownReservation = false; placeholderReservation = false; maliciousBucket = false; publicationAckChange;
     expectedToken = 'TEST_ONLY_SECRET'; createStatus; getStatus; malformedCreate = false; bareFileChecksums = false; nullableCreatorAffiliations = false;
     async fetch(input, options = {}) {
@@ -57,7 +58,8 @@ class MockZenodo {
         const bucket = /^\/api\/files\/bucket-(\d+)\/(.+)$/.exec(url.pathname);
         if (bucket && method === 'PUT') {
             const record = this.records.get(bucket[1]), bytes = Buffer.from(options.body), checksum = `md5:${hash(bytes, 'md5')}`;
-            record.files = [{ id: `file-${bucket[1]}`, filename: decodeURIComponent(bucket[2]), checksum, filesize: bytes.length }];
+            const filename = decodeURIComponent(bucket[2]); this.fileBytes.set(filename, bytes);
+            record.files = [...record.files.filter(file => file.filename !== filename), { id: `file-${bucket[1]}-${record.files.length}`, filename, checksum, filesize: bytes.length }];
             if (this.unknownUpload) { this.unknownUpload = false; throw new Error('Lost upload acknowledgement'); } return result({ checksum, size: bytes.length });
         }
         const match = /^\/api\/deposit\/depositions\/(\d+)(?:\/(.*))?$/.exec(url.pathname);
@@ -640,8 +642,10 @@ export async function testPublications() {
     });
     await check('default PDF subprocess excludes both default and custom credential variables', async f => {
         const wrapper = path.join(f.root, 'credential-boundary.cjs'), oldDefault = process.env.ZENODO_TOKEN, oldCustom = process.env.PUBLICATION_TEST_TOKEN;
-        await fs.writeFile(wrapper, `const fs=require('node:fs'); const path=require('node:path'); const cp=require('node:child_process'); if(process.env.ZENODO_TOKEN||process.env.PUBLICATION_TEST_TOKEN) process.exit(31); const args=process.argv.slice(2); if(args[0]==='render-pdf'){fs.writeFileSync(path.resolve(process.cwd(),args.find(x=>x.startsWith('--out=')).slice(6)),'%PDF-1.7\\nTEST\\n%%EOF\\n');}else{const r=cp.spawnSync(process.execPath,[${JSON.stringify(cli())},...args],{stdio:'inherit',env:process.env});process.exit(r.status||0);}`);
+        const providerCredentials = Object.fromEntries(['GITHUB_TOKEN', 'GH_TOKEN', 'GITLAB_TOKEN'].map(key => [key, process.env[key]]));
+        await fs.writeFile(wrapper, `const fs=require('node:fs'); const path=require('node:path'); const cp=require('node:child_process'); if(process.env.ZENODO_TOKEN||process.env.PUBLICATION_TEST_TOKEN||process.env.GITHUB_TOKEN||process.env.GH_TOKEN||process.env.GITLAB_TOKEN) process.exit(31); const args=process.argv.slice(2); if(args[0]==='render-pdf'){fs.writeFileSync(path.resolve(process.cwd(),args.find(x=>x.startsWith('--out=')).slice(6)),'%PDF-1.7\\nTEST\\n%%EOF\\n');}else{const r=cp.spawnSync(process.execPath,[${JSON.stringify(cli())},...args],{stdio:'inherit',env:process.env});process.exit(r.status||0);}`);
         process.env.ZENODO_TOKEN = 'TEST_DEFAULT_ONLY'; process.env.PUBLICATION_TEST_TOKEN = 'TEST_CUSTOM_ONLY';
+        for (const key of Object.keys(providerCredentials)) process.env[key] = 'TEST_PROVIDER_ONLY';
         try {
             f.profile.zenodo.tokenEnv = 'PUBLICATION_TEST_TOKEN';
             const service = new (api().PublicationService)(f.root, { cliPath: wrapper, toolProbe: command => ({ available: true, identity: `${command} TEST` }) });
@@ -650,8 +654,10 @@ export async function testPublications() {
         } finally {
             if (oldDefault === undefined) delete process.env.ZENODO_TOKEN; else process.env.ZENODO_TOKEN = oldDefault;
             if (oldCustom === undefined) delete process.env.PUBLICATION_TEST_TOKEN; else process.env.PUBLICATION_TEST_TOKEN = oldCustom;
+            for (const [key, value] of Object.entries(providerCredentials)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
         }
     });
     console.log(`PDF publication backend: ${passed} focused contracts passed.`);
 }
+export { fixture as publicationFixture, build as buildPublicationFixture, reserve as reservePublicationFixture };
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await testPublications();

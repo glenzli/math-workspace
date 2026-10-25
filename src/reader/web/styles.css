@@ -1326,9 +1326,12 @@ a { color: inherit; }
 .publication-review-grid ol { padding-left: 22px; margin: 0; }
 .publication-review-grid li { margin-bottom: 9px; line-height: 1.55; }
 .publication-review-grid li small { display: block; font-size: 11px; color: var(--reader-muted); }
+.publication-public-files { max-height: 240px; overflow: auto; padding-inline-start: 22px; font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
 .publication-prose { white-space: pre-wrap; line-height: 1.7; }
 .publication-checksum { font-size: 11px; font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
 .reader-publication .publication-icon { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0; flex: 0 0 auto; background: var(--reader-subtle); color: var(--reader-muted); position: relative; }
+.reader-publication .publication-file-action { width: auto; height: auto; min-height: 34px; max-width: 100%; padding: 6px 10px; gap: 7px; color: var(--reader-ink); text-align: start; }
+.publication-file-action svg { flex-shrink: 0; }
 .reader-publication .publication-icon.is-primary { background: var(--reader-primary); color: var(--reader-on-primary); border-color: var(--reader-border-strong); }
 .reader-publication .publication-header .publication-icon { border-color: transparent; background: transparent; width: 28px; height: 28px; }
 .reader-publication button:hover:not(:disabled) { border-color: var(--reader-border-strong); background: var(--reader-hover); color: var(--reader-ink-strong); }

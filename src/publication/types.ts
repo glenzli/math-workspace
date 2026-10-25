@@ -32,6 +32,27 @@ export interface PublicationProfile extends WorkMetadata {
     pdf?: { engine?: string; paper?: string; margin?: string; documentClass?: string };
     doi?: { versionDoi?: string; conceptDoi?: string; provenance?: string };
     zenodo?: { environment?: 'sandbox' | 'production'; tokenEnv?: string };
+    /** Explicit public file scope; absent on legacy PDF-only editions. */
+    delivery?: PublicationDeliveryProfile;
+}
+export interface PublicationRepositoryTarget {
+    url: string; branch: string; tag: string; directory: string;
+    /** Hosted releases keep binary artifacts out of the source branch. */
+    provider: 'github' | 'gitlab' | 'git';
+    tokenEnv?: string;
+}
+export interface PublicationDeliveryProfile {
+    extraFiles?: string[];
+    leanProjects?: string[];
+    repository?: PublicationRepositoryTarget;
+}
+export interface PublicationDeliveryFile { path: string; sha256: string; bytes: number; mode: number; role: 'manuscript' | 'resource' | 'extra' | 'lean' }
+export interface PublicationLeanPackage { key: string; root: string; toolchain: string; target?: string; localDependencies: string[] }
+export interface PublicationDeliveryPlan {
+    files: PublicationDeliveryFile[];
+    lean: PublicationLeanPackage[];
+    report: any;
+    source?: { commit: string; matchesPublicInputs: boolean };
 }
 export interface PublicationProfileRecord { profile: PublicationProfile; revision: number; updatedAt: string }
 export interface PublicationMetadataRecord { value: WorkMetadata; revision: string }
@@ -39,7 +60,7 @@ export interface PublicationPage {
     path: string; title: string; kind: string; number?: string;
     book?: string; bookTitle?: string; volume?: string; volumeTitle?: string;
 }
-export interface PublicationInput { path: string; sha256: string; role: 'source' | 'config' | 'metadata' | 'asset' | 'front-matter' | 'back-matter' | 'continued' }
+export interface PublicationInput { path: string; sha256: string; role: 'source' | 'config' | 'metadata' | 'asset' | 'front-matter' | 'back-matter' | 'continued' | 'delivery' }
 export interface PublicationExternalReference { source: string; line: number; target: string; label?: string; kind: 'formal' | 'page' | 'link' }
 export interface PublicationDoiBinding {
     versionDoi?: string; conceptDoi?: string;
@@ -65,6 +86,7 @@ export interface PublicationPlan {
     inputs: PublicationInput[];
     tools: PublicationTools;
     warnings: string[];
+    delivery?: PublicationDeliveryPlan;
 }
 export interface PublicationTool { available: boolean; identity?: string }
 export interface PublicationTools {
@@ -83,6 +105,9 @@ export interface PublicationBuild {
     markdownSha256: string;
     manifestSha256: string;
     files: { pdf: 'publication.pdf'; markdown: 'compiled.md'; manifest: 'manifest.json'; citation: 'citation.json' };
+    /** Only these files are eligible for a multi-file public delivery. */
+    publicArtifacts?: PublicationArtifact[];
+    checksumsSha256?: string;
 }
 export interface PublicationManifest {
     schema: 'math-workspace.publication-manifest/v1';
@@ -95,7 +120,10 @@ export interface PublicationManifest {
 export interface PublicationUpload {
     buildId: string; pdfSha256: string; metadataSha256: string;
     fileName: string; remoteChecksum: string; uploadedAt: string;
+    files?: PublicationDeliveredFile[];
+    manifestSha256?: string;
 }
+export interface PublicationDeliveredFile { artifact: PublicationArtifact; fileName: string; sha256: string; bytes: number; remoteChecksum: string }
 export interface PublicationRemoteState {
     schema: 'math-workspace.publication-zenodo/v1'; revision: number;
     environment: 'sandbox' | 'production';
@@ -107,7 +135,7 @@ export interface PublicationRemoteState {
     upload?: PublicationUpload;
     /** Exact file ownership recovered after an interrupted upload; this is not metadata or publication acknowledgement. */
     ownedFiles?: Array<{ draftId: string; buildId: string; pdfSha256: string; fileName: string; remoteChecksum: string }>;
-    history?: Array<{ recordId: string; versionDoi?: string; buildId?: string; pdfSha256?: string; fileName?: string; remoteChecksum?: string }>;
+    history?: Array<{ recordId: string; versionDoi?: string; buildId?: string; pdfSha256?: string; fileName?: string; remoteChecksum?: string; files?: PublicationDeliveredFile[] }>;
     draftFiles?: Array<{ name: string; checksum: string; bytes?: number; owned: boolean }>;
 }
 export interface PublicationInspection {
@@ -118,6 +146,7 @@ export interface PublicationInspection {
     language: string;
     defaultProfile: PublicationProfile;
     credentialStatus: Array<{ profileId: string; environment: 'sandbox' | 'production'; tokenEnv: string; configured: boolean }>;
+    leanProjects?: Array<{ key: string; root: string }>;
 }
 export interface PublicationStatus {
     metadata?: PublicationMetadataRecord;
@@ -126,6 +155,8 @@ export interface PublicationStatus {
     remote: PublicationRemoteState | null;
     credential: { tokenEnv: string; configured: boolean };
     verifications: PublicationVerification[];
+    repositories?: PublicationRepositoryState[];
+    repositoryCredential?: { configured: boolean; tokenEnv?: string };
 }
 export interface PublicationVerificationCheck {
     status: 'passed' | 'pending' | 'failed';
@@ -143,11 +174,12 @@ export interface PublicationVerification {
     record: PublicationVerificationCheck;
     file: PublicationVerificationCheck & { expectedBytes: number; observedBytes?: number; observedSha256?: string };
     doi: PublicationVerificationCheck & { resolver: 'doi.org' | 'handle.test.datacite.org' };
+    files?: Array<PublicationVerificationCheck & { artifact: PublicationArtifact; fileName: string; expectedSha256: string; observedSha256?: string }>;
 }
 export interface PublicationVerificationRequest { pdfSha256: string; recordId: string }
-export type PublicationArtifact = 'publication.pdf' | 'compiled.md' | 'manifest.json' | 'citation.json';
+export type PublicationArtifact = 'publication.pdf' | 'compiled.md' | 'manifest.json' | 'citation.json' | 'source.zip' | 'lean.zip' | 'verification.json' | 'CITATION.cff' | 'release.json' | 'checksums.sha256';
 export interface PublicationBuildOptions { onProgress?: (message: string) => void }
-export interface PublicationProviderReview { pdfSha256: string; remoteRevision: number }
+export interface PublicationProviderReview { pdfSha256: string; remoteRevision: number; manifestSha256?: string }
 export interface PublicationUploadReview extends PublicationProviderReview { uploadFingerprint: string }
 export interface PublicationUploadPlan {
     profileId: string; buildId: string; draftId: string; remoteRevision: number; pdfSha256: string; fingerprint: string;
@@ -156,6 +188,23 @@ export interface PublicationUploadPlan {
 }
 export interface PublicationPublishReview extends PublicationProviderReview { recordId: string }
 export interface PublicationReserveOptions { mode: 'reuse-or-create' | 'new-version'; expectedRecordId?: string }
+export interface PublicationRepositoryPlan {
+    profileId: string; buildId: string; manifestSha256: string; fingerprint: string;
+    target: PublicationRepositoryTarget; baseCommit: string | null; tagCommit: string | null;
+    files: Array<{ path: string; sha256: string; bytes: number; mode: number }>;
+    alreadyPublished: boolean;
+}
+export interface PublicationRepositoryState {
+    schema: 'math-workspace.publication-repository/v1'; profileId: string; buildId: string;
+    manifestSha256: string; target: PublicationRepositoryTarget;
+    status: 'prepared' | 'unknown' | 'published'; updatedAt: string;
+    commit?: string; baseCommit?: string | null; fingerprint?: string;
+    pending?: 'push' | 'release'; releaseId?: string; releaseUrl?: string;
+    hostedProjectId?: string;
+    assets?: Array<{ artifact: PublicationArtifact; name: string; url: string }>;
+    verification?: { checkedAt: string; status: 'verified' | 'pending' | 'failed'; detail: string };
+}
+export interface PublicationRepositoryReview { manifestSha256: string; fingerprint: string }
 export interface PublicationAttachOptions { id: string; kind: 'draft' | 'record' }
 export interface PublicationProcessResult { stdout: string; stderr: string }
 export interface PublicationServiceOptions {

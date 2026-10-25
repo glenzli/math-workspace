@@ -3,6 +3,8 @@ import * as crypto from 'node:crypto';
 import { mergeConfig, scanFormalDocuments, shouldExcludeScanPath, formatPageHeading, formatPageReference, stripIgnoredMarkdown, toPosix, sortManuscriptPages, normalizeWorkMetadata, metadataDoi, projectMetadata } from '@math-workspace/core';
 import { resolvePublicationMetadata } from './metadata';
 import { resolvePublicationMatter, hasPublicationContinuedManuscript } from './matter';
+import { normalizeDelivery, prepareDelivery, writeDelivery, PUBLIC_ARTIFACTS } from './delivery';
+import { version as runtimeVersion } from '../../package.json';
 import { PublicationStore, safePath, relativeInput, publicationId, canonical, sha256, atomicJson } from './store';
 import type { PublicationProfile, PublicationPlan, PublicationPage, PublicationInput, PublicationTools, PublicationTool, PublicationServiceOptions, PublicationDoiBinding, PublicationBuild, PublicationBuildOptions, PublicationManifest, PublicationResolvedMatter } from './types';
 
@@ -60,7 +62,7 @@ export function normalizeProfile(input: PublicationProfile): PublicationProfile 
     const matterFiles = [...(automatic ? [] : [...frontMatter, ...backMatter]), ...(input.continued?.enabled === false || !continuedFile ? [] : [{ file: continuedFile }])].map(entry => entry.file).filter(Boolean);
     if (new Set(matterFiles).size !== matterFiles.length) throw new Error('A publication file can only fill one matter role.');
     return JSON.parse(canonical({
-        ...metadata, id: publicationId(input.id), workId: publicationId(input.workId), version, chapters, scope,
+        ...metadata, id: publicationId(input.id), workId: publicationId(input.workId), version, chapters, scope, delivery: normalizeDelivery(input.delivery),
         edition: optionalText(input.edition, 'edition', 300), publicationDate: optionalText(input.publicationDate, 'publication date', 100),
         releaseTag: optionalText(input.releaseTag, 'release tag', 300), releaseCommit: optionalText(input.releaseCommit, 'release commit', 300),
         cover: { image: input.cover?.image ? relativeInput(input.cover.image) : undefined, showVersion: input.cover?.showVersion !== false },
@@ -148,6 +150,7 @@ function resourceTargets(content: string): Array<{ target: string; image: boolea
 export async function makePublicationPlan(root: string, input: PublicationProfile, doiInput: PublicationDoiBinding | ((profile: PublicationProfile) => Promise<PublicationDoiBinding>), options: PublicationServiceOptions = {}): Promise<{ plan: PublicationPlan; snapshot: Snapshot }> {
     const profileOverrides = normalizeProfile(input), snapshot = await readSnapshot(root);
     const profile = normalizeProfile(resolvePublicationMatter(resolvePublicationMetadata(profileOverrides, snapshot.config), snapshot.pages)), selectedPaths = new Set(profile.chapters);
+    if (profile.delivery && !profile.authors?.length) throw new Error('Complete publication files require at least one named author in the work or edition metadata.');
     const doi = typeof doiInput === 'function' ? await doiInput(profile) : doiInput;
     for (const name of selectedPaths) if (!snapshot.files.has(name) || !snapshot.pages.some(page => page.path === name)) throw new Error(`Selected publication page is unavailable or excluded: ${name}`);
     const matters = new Set<string>();
@@ -251,7 +254,13 @@ export async function makePublicationPlan(root: string, input: PublicationProfil
     const continuedNotice = { enabled: !hasPublicationContinuedManuscript(profile, snapshot.pages) && (profile.continued.enabled ?? (!!continuedFile || omitted.length > 0)), file: continuedFile?.file, title: continuedFile?.title || profile.continued.title || (english ? 'To be continued' : '未完待续'), text: continuedFile?.content ?? (profile.continued.text || (english ? 'This is a partial edition of a continuing work. Further chapters and revisions will appear in later versions of the same work.' : '本版为持续更新作品的部分内容。后续章节与修订将在同一作品的后续版本中继续发布。')) };
     const warnings = externalReferences.length ? [`${externalReferences.length} reference(s) point outside this edition; omitted pages are not added automatically.`] : [];
     const tools = await publicationTools(profile, options);
-    const content = { schema: 'math-workspace.publication-plan/v1' as const, profile, profileOverrides, projectMetadata: projectMetadata(snapshot.config), selected, omitted, externalReferences, partial: omitted.length > 0, frontMatter, backMatter, continuedNotice, doi, inputs: snapshot.inputs.sort((a, b) => a.path.localeCompare(b.path)), tools, warnings };
+    const delivery = profile.delivery ? await prepareDelivery(root, profile, snapshot.config, { selected,
+        matter: [...frontMatter, ...backMatter, ...(continuedFile ? [continuedFile] : [])],
+        assets: snapshot.inputs.filter(item => item.role === 'asset').map(item => item.path), files: snapshot.files, labels: snapshot.state.labels }) : undefined;
+    if (delivery) for (const [name, bytes] of delivery.files) if (!snapshot.files.has(name)) {
+        snapshot.files.set(name, bytes); snapshot.inputs.push({ path: name, sha256: sha256(bytes), role: 'delivery' });
+    }
+    const content = { schema: 'math-workspace.publication-plan/v1' as const, profile, profileOverrides, projectMetadata: projectMetadata(snapshot.config), selected, omitted, externalReferences, partial: omitted.length > 0, frontMatter, backMatter, continuedNotice, doi, inputs: snapshot.inputs.sort((a, b) => a.path.localeCompare(b.path)), tools, warnings, ...(delivery ? { delivery: delivery.plan } : {}) };
     return { plan: { ...content, fingerprint: sha256(canonical(content)) }, snapshot };
 }
 function firstHeadingTitle(content: string): string | undefined {
@@ -273,9 +282,10 @@ function unnumbered(content: string, listed: boolean, clearTitleMarks = false): 
         return heading;
     }).join('\n');
 }
-export async function runPublicationCli(cliPath: string, args: string[], options: { cwd: string; onProgress?: (message: string) => void; credentialEnv?: string }): Promise<{ stdout: string; stderr: string }> {
+export async function runPublicationCli(cliPath: string, args: string[], options: { cwd: string; onProgress?: (message: string) => void; credentialEnv?: string; credentialEnvs?: string[] }): Promise<{ stdout: string; stderr: string }> {
     return new Promise((resolve, reject) => {
-        const environment = { ...process.env }; delete environment.ZENODO_TOKEN; if (options.credentialEnv) delete environment[options.credentialEnv];
+        const environment = { ...process.env };
+        for (const key of ['ZENODO_TOKEN', 'GITHUB_TOKEN', 'GH_TOKEN', 'GITLAB_TOKEN', options.credentialEnv, ...(options.credentialEnvs || [])].filter(Boolean)) delete environment[key];
         const child = childProcess.spawn(process.execPath, [cliPath, ...args], { cwd: options.cwd, stdio: ['ignore', 'pipe', 'pipe'], env: environment });
         let stdout = '', stderr = '', done = false;
         const timer = setTimeout(() => { child.kill('SIGTERM'); }, 10 * 60 * 1000);
@@ -299,7 +309,7 @@ export async function renderPublication(store: PublicationStore, plan: Publicati
             const sourceConfig = snapshot.files.has(configName) ? JSON.parse(snapshot.files.get(configName).toString('utf8')) : snapshot.config;
             const exportConfig = { ...sourceConfig, lean: { ...sourceConfig?.lean, projects: [] } };
             await fs.mkdir(path.join(frozen, '.math-workspace'), { recursive: true }); await fs.writeFile(path.join(frozen, configName), canonical(exportConfig), { flag: 'wx' });
-            const invoke = options.runCli || ((args, runtimeOptions) => runPublicationCli(options.cliPath || path.resolve(__dirname, 'math-workspace.js'), args, { ...runtimeOptions, credentialEnv: profile.zenodo.tokenEnv }));
+            const invoke = options.runCli || ((args, runtimeOptions) => runPublicationCli(options.cliPath || path.resolve(__dirname, 'math-workspace.js'), args, { ...runtimeOptions, credentialEnvs: [profile.zenodo.tokenEnv, profile.delivery?.repository?.tokenEnv].filter(Boolean) }));
             progress.onProgress?.('Compiling selected chapters with their original formal numbering');
             await invoke(['export-md', ...plan.selected.map(page => page.path), '--out=../compiled.md', '--read-only'], { cwd: frozen, onProgress: progress.onProgress });
             const markdownPath = path.join(temporary, 'compiled.md'); let markdown = await fs.readFile(markdownPath, 'utf8');
@@ -399,11 +409,29 @@ export async function renderPublication(store: PublicationStore, plan: Publicati
             };
             await fs.writeFile(path.join(temporary, 'citation.json'), canonical(citation), { flag: 'wx' });
             const citationBytes = await fs.readFile(path.join(temporary, 'citation.json'));
+            const extra = await writeDelivery(temporary, frozen, plan, args, createdAt, id);
+            const extraHashes: Record<string, { sha256: string; bytes: number }> = {};
+            for (const name of extra) { const bytes = await fs.readFile(path.join(temporary, name)); extraHashes[name] = { sha256: sha256(bytes), bytes: bytes.length }; }
+            const publicArtifacts = plan.delivery ? [...PUBLIC_ARTIFACTS, ...(extra.includes('lean.zip') ? ['lean.zip' as const] : [])] : undefined;
+            if (plan.delivery) {
+                const release = { schema: 'math-workspace.publication-release/v1', buildId: id, workId: profile.workId, version: profile.version, title: profile.title,
+                    createdAt, doi: plan.doi, source: plan.delivery.source, selected: plan.selected, partial: plan.partial,
+                    metadata: { title: profile.title, subtitle: profile.subtitle, authors: profile.authors, language: profile.language,
+                        license: profile.license, licenseUrl: profile.licenseUrl, description: profile.description, keywords: profile.keywords,
+                        website: profile.website, repository: profile.repository, publicationDate, edition: profile.edition },
+                    sources: plan.delivery.files, tools: { ...plan.tools, mathWorkspace: runtimeVersion },
+                    artifacts: { 'publication.pdf': { sha256: pdfSha256, bytes: pdf.length }, 'compiled.md': { sha256: sha256(markdownBytes), bytes: markdownBytes.length }, 'citation.json': { sha256: sha256(citationBytes), bytes: citationBytes.length }, ...extraHashes } };
+                const bytes = Buffer.from(canonical(release)); await fs.writeFile(path.join(temporary, 'release.json'), bytes, { flag: 'wx' });
+                extraHashes['release.json'] = { sha256: sha256(bytes), bytes: bytes.length };
+            }
             const manifest: PublicationManifest = { schema: 'math-workspace.publication-manifest/v1', buildId: id, createdAt, plan, artifacts: { 'publication.pdf': { sha256: pdfSha256, bytes: pdf.length }, 'compiled.md': { sha256: sha256(markdownBytes), bytes: markdownBytes.length }, 'citation.json': { sha256: sha256(citationBytes), bytes: citationBytes.length } }, layout: ['cover', 'publication metadata', 'front matter', ...(profile.toc.enabled ? ['generated table of contents'] : []), 'selected chapters in original order and numbering', 'back matter', ...(plan.continuedNotice.enabled ? ['to be continued'] : [])], mathematicalCorrectnessAssessed: false, sourceArchiveSignatureAsserted: false };
+            Object.assign(manifest.artifacts, extraHashes);
             const manifestBytes = canonical(manifest); await fs.writeFile(path.join(temporary, 'manifest.json'), manifestBytes, { flag: 'wx' });
             const build: PublicationBuild = { schema: 'math-workspace.publication-build/v1', id, profileId: profile.id, workId: profile.workId, version: profile.version, fingerprint: plan.fingerprint, createdAt, pdfSha256, markdownSha256: sha256(markdownBytes), manifestSha256: sha256(manifestBytes), files: { pdf: 'publication.pdf', markdown: 'compiled.md', manifest: 'manifest.json', citation: 'citation.json' } };
+            const checksums = `${Object.entries(publicArtifacts ? manifest.artifacts : { ...manifest.artifacts, 'manifest.json': { sha256: build.manifestSha256 } }).map(([name, value]) => `${value.sha256}  ${name}`).join('\n')}\n`;
+            await fs.writeFile(path.join(temporary, 'checksums.sha256'), checksums, { flag: 'wx' });
+            if (publicArtifacts) { build.publicArtifacts = publicArtifacts; build.checksumsSha256 = sha256(checksums); }
             await fs.writeFile(path.join(temporary, 'build.json'), canonical(build), { flag: 'wx' });
-            await fs.writeFile(path.join(temporary, 'checksums.sha256'), `${Object.entries({ ...manifest.artifacts, 'manifest.json': { sha256: build.manifestSha256 } }).map(([name, value]) => `${value.sha256}  ${name}`).join('\n')}\n`, { flag: 'wx' });
             const destination = await store.directory(`builds/${profile.id}/${id}`); await fs.mkdir(path.dirname(destination), { recursive: true });
             await fs.rename(temporary, destination); progress.onProgress?.('Immutable PDF edition saved'); return build;
         } finally { await fs.rm(temporary, { recursive: true, force: true }); }

@@ -173,7 +173,7 @@ async function toolbarAndIconContract(h) {
     assertIconOnly(lean, 'Lean comparison', 'readerTooltip');
     assertSecondary('[data-panel="propositions"]', 'Proposition review');
     assertSecondary('[data-panel="symbol-audit"]', 'Symbol audit');
-    assertSecondary('#reader-archive', 'Version history'); assertSecondary('#reader-publication', 'PDF publication');
+    assertSecondary('#reader-archive', 'Version history'); assertSecondary('#reader-publication', 'Work publication');
     assertIconOnly(tools.querySelector('#reader-expand'), 'Full screen', 'readerTooltip');
     for (const [category, label] of [['reference', 'Reference'], ['review', 'Review'], ['edition', 'Versions & publication'], ['display', 'Settings']]) assertIconOnly(tools.querySelector('[data-tool-menu="' + category + '"]'), label, 'readerTooltip');
     assert.equal(new Set(tools.children.map(button => JSON.stringify(iconShape(button)))).size, 7, 'Frequent actions and the four categories have distinct primary glyphs.');
@@ -183,7 +183,7 @@ async function toolbarAndIconContract(h) {
     assert.equal(app.root.querySelector('[data-panel="propositions"]').querySelector('.reader-tool-name').textContent, '命题审阅', 'A draft restriction explains availability without replacing the tool name.');
     app.page = { page: { documentMode: 'formal' } }; app.updateDraftToolbarAvailability();
     assert.equal(lean.disabled, false); assertIconOnly(lean, 'Lean 对照', 'readerTooltip');
-    assertSecondary('#reader-archive', '版本记录'); assertSecondary('#reader-publication', 'PDF 出版');
+    assertSecondary('#reader-archive', '版本记录'); assertSecondary('#reader-publication', '作品发布');
     app.toolbarMenu.dispose();
     assert.notDeepEqual(h.icons.readerIcon('lean-compare').children.map(node => node.attributes), h.icons.readerIcon('compare').children.map(node => node.attributes));
 }

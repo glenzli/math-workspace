@@ -35,7 +35,7 @@ const deferred = () => { let resolve; const promise = new Promise(done => { reso
 class Element {
     constructor(tag, document) { this.tagName = tag; this.document = document; this.children = []; this.attributes = {}; this.dataset = {}; this.listeners = {};
         this.className = ''; this._text = ''; this.value = ''; this.disabled = false; this.checked = false; }
-    get classList() { return { contains: name => this.className.split(' ').includes(name), toggle: (name, active) => {
+    get classList() { return { contains: name => this.className.split(' ').includes(name), add: name => this.classList.toggle(name, true), toggle: (name, active) => {
         const names = new Set(this.className.split(' ').filter(Boolean)); active ? names.add(name) : names.delete(name); this.className = [...names].join(' ');
     } }; }
     append(...nodes) { for (const child of nodes) { child.remove?.(); child.parent = this; this.children.push(child); } }
@@ -85,16 +85,16 @@ async function harness(language = 'en') {
             : { enabled: !matterModule.hasPublicationContinuedManuscript(value, model.pages) && (value.continued?.enabled ?? model.partial), title: value.continued?.title || 'To be continued', text: value.continued?.text || 'More chapters will follow.' };
         return { ...plan(value), selected: model.pages.filter(page => value.chapters.includes(page.path) && !assigned.has(page.path)),
             omitted: model.pages.filter(page => !value.chapters.includes(page.path) && !assigned.has(page.path)), partial: model.partial,
-            frontMatter: resolved(value.frontMatter), backMatter: resolved(value.backMatter), continuedNotice: notice, warnings: model.warnings };
+            frontMatter: resolved(value.frontMatter), backMatter: resolved(value.backMatter), continuedNotice: notice, warnings: model.warnings, ...(model.deliveryPlan ? { delivery: model.deliveryPlan } : {}) };
     };
     const request = async (route, options) => {
         const value = { route, options, body: options.body ? JSON.parse(options.body) : undefined }; requests.push(value);
         assert.equal(options.headers['x-math-workspace-token'], context.token); assert.equal(options.headers['x-math-workspace-project'], context.project);
         if (override) { const result = override(value); if (result) return result; }
         if (route === '/api/publication') return response({ pages: model.pages, profiles: model.profiles, metadata: model.metadata, defaultProfile: profile(), language, tools,
-            credentialStatus: [{ profileId: 'edition', environment: 'sandbox', tokenEnv: 'TEST_TOKEN', configured: model.credentialConfigured }], job: model.job });
-        if (route.startsWith('/api/publication/status')) return response({ profile: model.profiles[0], metadata: model.metadata, builds: model.builds, remote: model.remote, credential: { configured: model.credentialConfigured }, verifications: model.verifications });
-        if (route.includes('/artifact?')) return response({ buildId: hash('b'), plan: currentPlan(), layout: [] });
+            leanProjects: model.leanProjects || [], credentialStatus: [{ profileId: 'edition', environment: 'sandbox', tokenEnv: 'TEST_TOKEN', configured: model.credentialConfigured }], job: model.job });
+        if (route.startsWith('/api/publication/status')) return response({ profile: model.profiles[0], metadata: model.metadata, builds: model.builds, remote: model.remote, repositories: model.repositories || [], repositoryCredential: { configured: true }, credential: { configured: model.credentialConfigured }, verifications: model.verifications });
+        if (route.includes('/artifact?')) return response({ buildId: hash('b'), plan: currentPlan(model.frozenProfile || profile()), layout: [] });
         if (route === '/api/publication/action') {
             let result;
             if (value.body.action === 'save') { result = { profile: value.body.profile, revision: model.profiles[0].revision + 1, updatedAt: '' }; model.profiles[0] = result; }
@@ -105,6 +105,9 @@ async function harness(language = 'en') {
             else if (value.body.action === 'review') result = currentPlan(value.body.profile);
             else if (value.body.action === 'build') result = edition();
             else if (value.body.action === 'review-upload') result = model.uploadPlan;
+            else if (value.body.action === 'review-repository') result = model.repositoryPlan;
+            else if (value.body.action === 'publish-repository') { result = { ...model.repositoryPlan, status: 'published', commit: hash('c') }; model.repositories = [result]; }
+            else if (value.body.action === 'verify-repository') { result = { ...model.repositories[0], verification: { status: 'verified' } }; model.repositories = [result]; }
             else if (value.body.action === 'verify-published') {
                 result = { profileId: 'edition', buildId: hash('b'), pdfSha256: hash('a'), recordId: '123', environment: 'sandbox', status: 'pending', checkedAt: '2026-10-21T00:00:00Z', record: { status: 'passed' }, file: { status: 'passed' }, doi: { status: 'pending', httpStatus: 404 } };
                 model.verifications = [result];
@@ -134,6 +137,37 @@ const step = async (h, index) => { const nav = h.document.body.querySelector('.p
 const check = async (h, attribute) => { const control = h.document.body.querySelector('[' + attribute + ']'); assert.ok(control); control.checked = true; await control.emit('change'); await drain(); };
 
 export async function testPublicationUi() {
+    for (const locale of ['en', 'zh']) {
+        const h = await harness(locale), target = { provider: 'git', url: 'file:///tmp/publication-fixture.git', branch: 'main', tag: 'v1', directory: 'editions/v1' };
+        h.model.profiles[0].profile.delivery = { extraFiles: [], leanProjects: ['formal'], repository: target };
+        h.model.frozenProfile = structuredClone(h.model.profiles[0].profile);
+        h.model.leanProjects = [{ key: 'formal', root: 'formal' }];
+        h.model.builds[0] = { ...edition(), manifestSha256: hash('d'), publicArtifacts: ['publication.pdf', 'source.zip', 'lean.zip', 'verification.json', 'release.json', 'checksums.sha256'] };
+        h.model.deliveryPlan = { files: [{ path: 'book/01.md', bytes: 100 }, { path: 'formal/Formal.lean', bytes: 100 }], lean: [{ key: 'formal', root: 'formal' }], report: { projects: [{ key: 'formal', state: 'unverified' }] } };
+        h.model.repositoryPlan = { profileId: 'edition', buildId: hash('b'), manifestSha256: hash('d'), fingerprint: hash('e'), target, files: [{ path: 'editions/v1/book/01.md', bytes: 100 }], alreadyPublished: false };
+        await h.reader.open(); await step(h, 1);
+        assert(h.document.body.textContent.includes(locale === 'en' ? 'Edition files & public scope' : '本版文件与公开范围'));
+        const lean = h.document.body.querySelectorAll('input').find(input => input.type === 'checkbox' && input.parent.textContent.includes('formal · formal'));
+        assert(lean?.checked); lean.checked = false; await lean.emit('change'); lean.checked = true; await lean.emit('change');
+        await action(h, locale === 'en' ? 'Save publication plan' : '保存出版计划').emit('click'); await drain();
+        assert.deepEqual(h.requests.filter(request => request.body?.action === 'save').at(-1).body.profile.delivery.leanProjects, ['formal']);
+        await step(h, 3);
+        assert(action(h, locale === 'en' ? 'Manuscript source package' : '书稿源码包').textContent.includes(locale === 'en' ? 'Manuscript source package' : '书稿源码包'), 'Multiple edition downloads remain distinguishable without hovering');
+        await action(h, locale === 'en' ? 'Manuscript source package' : '书稿源码包').emit('click'); await drain();
+        assert(h.document.downloads.some(anchor => anchor.download === 'source.zip'), 'Public download names must match the checksum manifest');
+        await action(h, locale === 'en' ? 'Review repository changes' : '查看仓库同步差异').emit('click'); await drain();
+        const publish = () => action(h, locale === 'en' ? 'Commit and publish to repository' : '提交并发布到仓库');
+        assert(publish().disabled); await check(h, 'data-repository-confirm'); assert.equal(publish().disabled, false);
+        await publish().emit('click'); await drain();
+        const sent = h.requests.find(request => request.body?.action === 'publish-repository').body;
+        assert.equal(sent.manifestSha256, hash('d')); assert.equal(sent.fingerprint, hash('e')); assert.equal(sent.confirmedRepository, true);
+        await action(h, locale === 'en' ? 'Verify repository and assets' : '核验仓库与附件').emit('click'); await drain();
+        assert(h.document.body.textContent.includes(locale === 'en' ? 'Public verification passed' : '公开核验通过'));
+        h.context.language = locale === 'en' ? 'zh' : 'en'; h.reader.contextChanged();
+        assert(h.document.body.textContent.includes(h.context.language === 'zh' ? '公开仓库' : 'Public repository'));
+        assert(h.document.body.textContent.includes(h.context.language === 'zh' ? '书稿源码包' : 'Manuscript source package'), 'Visible artifact labels follow live locale changes');
+        h.reader.close();
+    }
     for (const locale of ['en', 'zh']) {
         const h = await harness(locale);
         h.model.metadata = { revision: hash('d'), value: { title: 'Shared title', authors: [{ name: 'A', orcid: 'https://orcid.org/0000-0002-1825-0097', affiliation: 'Original institute' }], website: 'https://example.org/book', repository: 'https://github.com/example/book' } };
@@ -495,6 +529,9 @@ export class PublicationService {
  upload(id, buildId, review) { state.calls.push({ action: 'upload', root: this.root, id, buildId, review }); return Promise.resolve({ status: 'draft' }); }
  publish(id, buildId, review) { state.calls.push({ action: 'publish', root: this.root, id, buildId, review }); return Promise.resolve({ status: 'published' }); }
  verifyPublished(id, buildId, request) { state.calls.push({ action: 'verify-published', root: this.root, id, buildId, request }); return Promise.resolve({ status: 'verified', profileId: id, buildId }); }
+ reviewRepository(id, buildId, manifestSha256) { state.calls.push({ action: 'review-repository', root: this.root, id, buildId, manifestSha256 }); return Promise.resolve({ profileId: id, buildId, manifestSha256, fingerprint: 'repo-fingerprint', files: [] }); }
+ publishRepository(id, buildId, review) { state.calls.push({ action: 'publish-repository', root: this.root, id, buildId, review }); return Promise.resolve({ status: 'published', profileId: id, buildId }); }
+ verifyRepository(id, buildId, manifestSha256) { state.calls.push({ action: 'verify-repository', root: this.root, id, buildId, manifestSha256 }); return Promise.resolve({ verification: { status: 'verified' }, profileId: id, buildId }); }
  readArtifact(profileId, buildId, artifact) { state.calls.push({ action: 'artifact', root: this.root, profileId, buildId, artifact }); if (profileId !== 'edition' || buildId !== 'build-a') throw new Error('Unknown frozen edition'); return Promise.resolve({ bytes: Buffer.from('%PDF fixed fixture'), contentType: 'application/pdf', fileName: artifact }); }
 }`;
 
@@ -523,6 +560,11 @@ async function testPublicationHttp() {
         assert.equal((await fetch(server.url + '/api/publication/action', { method: 'DELETE', headers })).status, 405);
         const post = body => fetch(server.url + '/api/publication/action', { method: 'POST', headers, body: JSON.stringify(body) });
         assert.equal((await post({ action: 'publish', profileId: 'edition' })).status, 400);
+        assert.equal((await post({ action: 'publish-repository', profileId: 'edition' })).status, 400);
+        const repository = await post({ action: 'review-repository', profileId: 'edition', buildId: 'build-a', manifestSha256: 'manifest-sha' }); assert.equal(repository.status, 202); await drain();
+        assert.equal(globalThis.__publicationReaderFixture.calls.find(call => call.action === 'review-repository').manifestSha256, 'manifest-sha');
+        const delivery = await post({ action: 'publish-repository', profileId: 'edition', buildId: 'build-a', manifestSha256: 'manifest-sha', fingerprint: 'repo-fingerprint', confirmedRepository: true }); assert.equal(delivery.status, 202); await drain();
+        assert.deepEqual(globalThis.__publicationReaderFixture.calls.find(call => call.action === 'publish-repository').review, { manifestSha256: 'manifest-sha', fingerprint: 'repo-fingerprint' });
         assert.equal((await post({ action: 'reserve-doi', mode: 'new-version' })).status, 400);
         const callCount = globalThis.__publicationReaderFixture.calls.length;
         const invalid = await fetch(server.url + '/api/publication/artifact?profile=edition&build=build-a&file=../../secret', { headers });

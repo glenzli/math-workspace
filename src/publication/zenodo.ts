@@ -2,6 +2,7 @@ import * as crypto from 'node:crypto';
 import { PublicationStore, canonical, sha256 } from './store';
 import { normalizeDoi, normalizeProfile } from './render';
 import { readPublicationMetadata, resolvePublicationMetadata } from './metadata';
+import { publicArtifactBytes, type PublicationFileBytes } from './artifacts';
 import type { PublicationProfile, PublicationRemoteState, PublicationServiceOptions, PublicationReserveOptions, PublicationAttachOptions, PublicationProviderReview, PublicationPublishReview, PublicationPlan, PublicationBuild, PublicationUploadPlan, PublicationUploadReview } from './types';
 
 const numericId = (value: unknown): string => {
@@ -20,6 +21,7 @@ const checksumMatches = (value: any, bytes: any): boolean => {
     const text = String(value || '').toLowerCase(); return text === `md5:${md5(bytes)}` || text === md5(bytes) || text === `sha256:${sha256(bytes)}` || text === sha256(bytes);
 };
 export function zenodoFileName(profile: PublicationProfile): string { return `${profile.id}-${profile.version.replace(/[^a-zA-Z0-9._-]/g, '_')}.pdf`; }
+export function zenodoArtifactName(profile: PublicationProfile, artifact: string): string { return profile.delivery ? artifact : zenodoFileName(profile); }
 function zenodoLanguage(value?: string): string | undefined {
     if (!value) return undefined;
     const language = value.toLowerCase(); if (/^[a-z]{3}$/.test(language)) return language;
@@ -99,9 +101,10 @@ export class ZenodoPublication {
         if (profile.doi?.conceptDoi && conceptDoi && profile.doi.conceptDoi !== conceptDoi) throw new Error('The manually entered work DOI differs from the bound Zenodo work.');
         const origin = profile.zenodo?.environment === 'production' ? 'https://zenodo.org' : 'https://sandbox.zenodo.org';
         const ownedFiles = (previous?.ownedFiles || []).filter(file => file.draftId === id);
-        const owned = [previous?.upload, ...(previous?.history || []), ...ownedFiles].filter(Boolean);
+        const owned = [previous?.upload, ...(previous?.upload?.files || []), ...(previous?.history || []), ...(previous?.history || []).flatMap(item => item.files || []), ...ownedFiles].filter(Boolean);
         const draftFiles = (record.files || []).map(file => ({ name: String(file.filename || file.key || ''), checksum: String(file.checksum || ''), bytes: Number(file.filesize || file.size) || undefined, owned: owned.some(item => item.fileName === (file.filename || file.key) && sameChecksum(item.remoteChecksum, file.checksum)) }));
-        const uploadMatches = previous?.upload && (previous.draftId === id || previous.recordId === id) && draftFiles.length === 1 && draftFiles[0].name === previous.upload.fileName && sameChecksum(draftFiles[0].checksum, previous.upload.remoteChecksum);
+        const expected = previous?.upload?.files || (previous?.upload ? [previous.upload] : []);
+        const uploadMatches = previous?.upload && (previous.draftId === id || previous.recordId === id) && draftFiles.length === expected.length && expected.every(item => draftFiles.some(file => file.name === item.fileName && sameChecksum(file.checksum, item.remoteChecksum)));
         return { schema: 'math-workspace.publication-zenodo/v1', environment: profile.zenodo?.environment || 'sandbox', status: published ? 'published' : 'draft', ...(published ? { recordId: id } : { draftId: id }), conceptRecordId, versionDoi: doi, conceptDoi, recordUrl: `${origin}/${published ? 'records' : 'deposit'}/${id}`, history: previous?.history || [], draftFiles, ownedFiles, ...(uploadMatches ? { upload: previous.upload } : {}) };
     }
     private metadata(profile: PublicationProfile, build?: PublicationBuild): any {
@@ -149,7 +152,7 @@ export class ZenodoPublication {
                 if (!latest) throw new Error('Zenodo did not acknowledge a latest draft. Attach the existing new-version draft explicitly.');
                 const verified = client.secureUrl(latest), idMatch = /\/api\/deposit\/depositions\/([1-9][0-9]*)\/?$/.exec(verified);
                 if (!idMatch) throw new Error('Zenodo returned an invalid latest draft identity.');
-                remote = await this.store.writeRemote(profileId, { ...prior, status: 'unknown', pending: { action: 'new-version', startedAt: new Date().toISOString(), recordId: idMatch[1] }, recordId: undefined, draftId: idMatch[1], versionDoi: undefined, upload: undefined, history: [...(prior.history || []), { recordId: prior.recordId, versionDoi: prior.versionDoi, buildId: prior.upload?.buildId, pdfSha256: prior.upload?.pdfSha256, fileName: prior.upload?.fileName, remoteChecksum: prior.upload?.remoteChecksum }] });
+                remote = await this.store.writeRemote(profileId, { ...prior, status: 'unknown', pending: { action: 'new-version', startedAt: new Date().toISOString(), recordId: idMatch[1] }, recordId: undefined, draftId: idMatch[1], versionDoi: undefined, upload: undefined, history: [...(prior.history || []), { recordId: prior.recordId, versionDoi: prior.versionDoi, buildId: prior.upload?.buildId, pdfSha256: prior.upload?.pdfSha256, fileName: prior.upload?.fileName, remoteChecksum: prior.upload?.remoteChecksum, ...(prior.upload?.files ? { files: prior.upload.files } : {}) }] });
                 const draft = await client.request(verified);
                 if (submitted(draft)) throw new Error('Zenodo returned a published record instead of an editable new-version draft.');
                 remote = await this.store.writeRemote(profileId, this.nextState(profile, draft, remote));
@@ -208,8 +211,12 @@ export class ZenodoPublication {
                 const manifest = JSON.parse((await this.store.artifact(profileId, build.id, 'manifest.json')).toString('utf8'));
                 const builtProfile = normalizeProfile(manifest.plan.profile);
                 if (build.workId !== profile.workId || builtProfile.id !== profile.id || builtProfile.workId !== profile.workId) throw new Error('The interrupted upload build belongs to a different work.');
-                const name = zenodoFileName(builtProfile), file = (record.files || []).find(file => (file.filename || file.key) === name && checksumMatches(file.checksum, bytes) && (!(file.filesize || file.size) || Number(file.filesize || file.size) === bytes.length));
-                if (file) recovered = { ...previous, ownedFiles: [...(previous.ownedFiles || []).filter(item => item.draftId !== String(record.id) || item.fileName !== name), { draftId: String(record.id), buildId: build.id, pdfSha256: build.pdfSha256, fileName: name, remoteChecksum: String(file.checksum) }] };
+                const ownedFiles = [...(previous.ownedFiles || [])];
+                for (const expected of await publicArtifactBytes(this.store, build)) {
+                    const name = zenodoArtifactName(builtProfile, expected.artifact), file = (record.files || []).find(file => (file.filename || file.key) === name && checksumMatches(file.checksum, expected.bytes) && (!(file.filesize || file.size) || Number(file.filesize || file.size) === expected.bytes.length));
+                    if (file) { const old = ownedFiles.findIndex(item => item.draftId === String(record.id) && item.fileName === name); if (old >= 0) ownedFiles.splice(old, 1); ownedFiles.push({ draftId: String(record.id), buildId: build.id, pdfSha256: build.pdfSha256, fileName: name, remoteChecksum: String(file.checksum) }); }
+                }
+                recovered = { ...previous, ownedFiles };
             }
             const next = this.nextState(profile, record, recovered);
             if (previous && previous.draftId !== next.draftId && previous.recordId !== next.recordId && previous.conceptRecordId && next.conceptRecordId !== previous.conceptRecordId) throw new Error('The selected Zenodo record belongs to a different work.');
@@ -225,22 +232,23 @@ export class ZenodoPublication {
         if (remote.pending) throw new Error('Reconcile the unresolved Zenodo operation before continuing.');
         if (remote.status !== 'draft' || !remote.draftId) throw new Error('Only an editable Zenodo draft can receive this edition; published records are immutable.');
         if (build.pdfSha256 !== review.pdfSha256) throw new Error('The reviewed PDF digest does not match this build.');
+        if (build.publicArtifacts && review.manifestSha256 !== build.manifestSha256) throw new Error('Review the complete edition manifest before delivering its files.');
         const manifest = JSON.parse((await this.store.artifact(profileId, buildId, 'manifest.json')).toString('utf8'));
         if (canonical(normalizeProfile(manifest.plan.profile)) !== canonical(profile) || currentPlan.fingerprint !== build.fingerprint) throw new Error('The selected sources, profile, or DOI binding changed. Build and review a fresh edition before uploading or publishing.');
         const client = this.client(profile), native = await this.nativeDraft(client, remote.draftId);
         if (!native.pids?.doi?.identifier || normalizeDoi(native.pids.doi.identifier) !== manifest.plan.doi.versionDoi || manifest.plan.doi.source === 'zenodo' && native.pids.doi.provider !== 'datacite') throw new Error('The native Zenodo DOI reservation differs from this PDF or lost its registration provider. Reconcile the actual DOI before uploading or publishing.');
         const bytes = await this.store.artifact(profileId, buildId, 'publication.pdf');
-        return { profile, profileInput: saved.profile, build, remote, bytes, client, native, metadata: this.metadata(profile, build) };
+        return { profile, profileInput: saved.profile, build, remote, bytes, files: await publicArtifactBytes(this.store, build), client, native, metadata: this.metadata(profile, build) };
     }
-    private exactFiles(record: any, name: string, bytes: any): boolean {
-        return Array.isArray(record?.files) && record.files.length === 1 && (record.files[0].filename || record.files[0].key) === name && checksumMatches(record.files[0].checksum, bytes) && (!record.files[0].filesize || Number(record.files[0].filesize) === bytes.length);
+    private exactFiles(record: any, profile: PublicationProfile, expected: PublicationFileBytes[]): boolean {
+        return Array.isArray(record?.files) && record.files.length === expected.length && expected.every(item => record.files.filter(file => (file.filename || file.key) === zenodoArtifactName(profile, item.artifact) && checksumMatches(file.checksum, item.bytes) && Number(file.filesize ?? file.size) === item.bytes.length).length === 1);
     }
     private uploadPlan(profile: PublicationProfile, build: PublicationBuild, remote: PublicationRemoteState, record: any, metadata: any): PublicationUploadPlan {
         if (submitted(record)) throw new Error('The Zenodo draft was already published. Its files cannot be overwritten.');
-        const name = zenodoFileName(profile), owned = [remote.upload, ...(remote.history || []), ...(remote.ownedFiles || []).filter(file => file.draftId === remote.draftId)].filter(Boolean);
+        const names = (build.publicArtifacts || ['publication.pdf']).map(artifact => zenodoArtifactName(profile, artifact)), owned = [remote.upload, ...(remote.upload?.files || []), ...(remote.history || []), ...(remote.history || []).flatMap(item => item.files || []), ...(remote.ownedFiles || []).filter(file => file.draftId === remote.draftId)].filter(Boolean);
         const files = (record.files || []).map(file => ({ id: String(file.id || ''), name: String(file.filename || file.key || ''), checksum: String(file.checksum || ''), bytes: Number(file.filesize || file.size) || undefined, owned: owned.some(item => item.fileName === (file.filename || file.key) && sameChecksum(item.remoteChecksum, file.checksum)) })).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
-        const content = { profileId: profile.id, buildId: build.id, draftId: remote.draftId, remoteRevision: remote.revision, pdfSha256: build.pdfSha256, files, metadataSha256: sha256(canonical(metadata)), target: name, bucket: String(record.links?.bucket || '') };
-        return { profileId: profile.id, buildId: build.id, draftId: remote.draftId, remoteRevision: remote.revision, pdfSha256: build.pdfSha256, fingerprint: sha256(canonical(content)), files: files.map(({ id, ...file }) => file), add: files.some(file => file.name === name) ? [] : [name], replace: files.filter(file => file.name === name && file.owned).map(file => file.name), remove: files.filter(file => file.name !== name && file.owned).map(file => file.name), blocked: files.filter(file => !file.owned).map(file => file.name) };
+        const content = { profileId: profile.id, buildId: build.id, draftId: remote.draftId, remoteRevision: remote.revision, pdfSha256: build.pdfSha256, files, metadataSha256: sha256(canonical(metadata)), target: names, manifestSha256: build.manifestSha256, bucket: String(record.links?.bucket || '') };
+        return { profileId: profile.id, buildId: build.id, draftId: remote.draftId, remoteRevision: remote.revision, pdfSha256: build.pdfSha256, fingerprint: sha256(canonical(content)), files: files.map(({ id, ...file }) => file), add: names.filter(name => !files.some(file => file.name === name)), replace: files.filter(file => names.includes(file.name) && file.owned).map(file => file.name), remove: files.filter(file => !names.includes(file.name) && file.owned).map(file => file.name), blocked: files.filter(file => !file.owned).map(file => file.name) };
     }
     async reviewUpload(profileId: string, buildId: string, review: PublicationProviderReview): Promise<PublicationUploadPlan> {
         const { profile, build, remote, client, metadata } = await this.reviewed(profileId, buildId, review);
@@ -250,7 +258,7 @@ export class ZenodoPublication {
     }
     async upload(profileId: string, buildId: string, review: PublicationUploadReview): Promise<PublicationRemoteState> {
         return this.store.locked(profileId, async () => {
-            const { profile, profileInput, build, remote, bytes, client, native, metadata } = await this.reviewed(profileId, buildId, review), name = zenodoFileName(profile);
+            const { profile, profileInput, build, remote, files, client, native, metadata } = await this.reviewed(profileId, buildId, review), name = zenodoArtifactName(profile, 'publication.pdf');
             const draft = await client.request(`/api/deposit/depositions/${remote.draftId}`);
             const bucket = this.bucket(client, draft);
             const preflight = this.uploadPlan(profile, build, remote, draft, metadata);
@@ -262,25 +270,29 @@ export class ZenodoPublication {
                 const id = String(file.id || ''); if (!/^[a-zA-Z0-9-]+$/.test(id)) throw new Error('Zenodo returned an invalid draft file identity.');
                 await client.request(`/api/deposit/depositions/${remote.draftId}/files/${id}`, 'DELETE');
             }
-            const acknowledgement = await client.request(`${bucket}/${encodeURIComponent(name)}`, 'PUT', bytes, true);
-            if (!checksumMatches(acknowledgement?.checksum, bytes)) throw new Error('Zenodo did not acknowledge the exact PDF checksum. Reconcile the draft before publishing.');
+            const delivered: import('./types').PublicationDeliveredFile[] = [];
+            for (const file of files) {
+                const fileName = zenodoArtifactName(profile, file.artifact), acknowledgement = await client.request(`${bucket}/${encodeURIComponent(fileName)}`, 'PUT', file.bytes, true);
+                if (!checksumMatches(acknowledgement?.checksum, file.bytes)) throw new Error('Zenodo did not acknowledge an exact artifact checksum. Reconcile the draft before publishing.');
+                delivered.push({ artifact: file.artifact, fileName, sha256: file.sha256, bytes: file.bytes.length, remoteChecksum: String(acknowledgement.checksum) });
+            }
             // Updating legacy metadata.doi would turn our reserved DOI into an external DOI,
             // preventing Zenodo from registering it. Preserve the native PID provider instead.
             await client.request(`/api/records/${remote.draftId}/draft`, 'PUT', this.nativeMetadata(native, metadata), false, true);
             const observed = await client.request(`/api/deposit/depositions/${remote.draftId}`);
-            if (submitted(observed) || !this.exactFiles(observed, name, bytes)) throw new Error('The Zenodo draft file set differs from this exact edition.');
+            if (submitted(observed) || !this.exactFiles(observed, profile, files)) throw new Error('The Zenodo draft file set differs from this exact edition.');
             // Recheck local freshness after the remote upload as well; stale remote drafts remain unpublished.
             if ((await this.plan(profileInput)).fingerprint !== build.fingerprint) throw new Error('Publication inputs changed during upload. The draft remains unpublished; build and review a fresh edition.');
-            const upload = { buildId, pdfSha256: build.pdfSha256, metadataSha256: sha256(canonical(metadata)), fileName: name, remoteChecksum: String(acknowledgement.checksum), uploadedAt: new Date().toISOString() };
+            const upload = { buildId, pdfSha256: build.pdfSha256, metadataSha256: sha256(canonical(metadata)), fileName: name, remoteChecksum: delivered.find(file => file.artifact === 'publication.pdf')!.remoteChecksum, uploadedAt: new Date().toISOString(), ...(build.publicArtifacts ? { files: delivered, manifestSha256: build.manifestSha256 } : {}) };
             return this.store.writeRemote(profileId, this.nextState(profile, observed, { ...remote, upload }));
         });
     }
     async publish(profileId: string, buildId: string, review: PublicationPublishReview): Promise<PublicationRemoteState> {
         return this.store.locked(profileId, async () => {
-            const { profile, profileInput, build, remote, bytes, client, metadata } = await this.reviewed(profileId, buildId, review);
+            const { profile, profileInput, build, remote, files, client, metadata } = await this.reviewed(profileId, buildId, review);
             if (remote.draftId !== numericId(review.recordId) || remote.upload?.buildId !== buildId || remote.upload?.pdfSha256 !== build.pdfSha256 || remote.upload?.metadataSha256 !== sha256(canonical(metadata))) throw new Error('Publication requires the reviewed record identity and the exact uploaded edition.');
             const draft = await client.request(`/api/deposit/depositions/${remote.draftId}`);
-            if (submitted(draft) || !this.exactFiles(draft, remote.upload.fileName, bytes)) throw new Error('The Zenodo draft changed after upload. Review and upload the exact edition again.');
+            if (submitted(draft) || !this.exactFiles(draft, profile, files)) throw new Error('The Zenodo draft changed after upload. Review and upload the exact edition again.');
             if (!this.metadataMatches(draft, metadata)) throw new Error('The Zenodo publication metadata changed after review. Upload the reviewed edition again.');
             if ((await this.plan(profileInput).catch(() => null))?.fingerprint !== build.fingerprint) throw new Error('Publication inputs changed before publication. Build and review a fresh edition; the draft remains unpublished.');
             await this.store.writeRemote(profileId, { ...remote, status: 'unknown', pending: { action: 'publish', startedAt: new Date().toISOString(), recordId: remote.draftId, buildId } });
@@ -288,7 +300,7 @@ export class ZenodoPublication {
             if (!submitted(result)) throw new Error('Zenodo has not confirmed publication. Attach the existing record to reconcile the result.');
             const returnedDoi = normalizeDoi(result.doi || result.metadata?.doi || result.metadata?.prereserve_doi?.doi);
             const metadataMatches = this.metadataMatches(result, metadata);
-            if (String(result.id) !== remote.draftId || !this.exactFiles(result, remote.upload.fileName, bytes) || !metadataMatches || returnedDoi !== remote.versionDoi) throw new Error('Zenodo publication acknowledgement differs from the reviewed edition. The remote result requires reconciliation before claiming publication success.');
+            if (String(result.id) !== remote.draftId || !this.exactFiles(result, profile, files) || !metadataMatches || returnedDoi !== remote.versionDoi) throw new Error('Zenodo publication acknowledgement differs from the reviewed edition. The remote result requires reconciliation before claiming publication success.');
             return this.store.writeRemote(profileId, this.nextState(profile, result, remote));
         });
     }

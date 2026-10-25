@@ -1,7 +1,8 @@
 import * as crypto from 'node:crypto';
 import { PublicationStore, canonical, sha256 } from './store';
 import { normalizeDoi, normalizeProfile } from './render';
-import { zenodoFileName, zenodoPublicationMetadata, zenodoMetadataMatches } from './zenodo';
+import { zenodoFileName, zenodoArtifactName, zenodoPublicationMetadata, zenodoMetadataMatches } from './zenodo';
+import { publicArtifactBytes, type PublicationFileBytes } from './artifacts';
 import type { PublicationProfile, PublicationServiceOptions, PublicationVerification, PublicationVerificationCheck, PublicationVerificationRequest } from './types';
 
 const URLConstructor = require('node:url').URL;
@@ -96,7 +97,7 @@ class PublicReader {
     }
 }
 
-function publicRecord(record: any, profile: PublicationProfile, id: string, doi: string, conceptDoi: string | undefined, name: string, bytes: any, expectedMetadata?: any) {
+function publicRecord(record: any, profile: PublicationProfile, id: string, doi: string, conceptDoi: string | undefined, name: string, bytes: any, expectedMetadata?: any, expectedFiles?: PublicationFileBytes[]) {
     if (String(record?.id) !== id || record.is_published === false || ['draft', 'unsubmitted'].includes(record.status || record.state)) problem('The public record identity or publication status differs from this edition.');
     const metadata = record.metadata || {};
     const recordDoi = (value: unknown) => { try { return normalizeDoi(value); } catch { return problem('The public record contains an invalid DOI.'); } };
@@ -115,11 +116,17 @@ function publicRecord(record: any, profile: PublicationProfile, id: string, doi:
     if (metadata.title !== profile.title || metadata.version !== profile.version || canonical(authors) !== canonical(profile.authors.map(author => author.name)) || license !== (profile.license || 'cc-by-4.0')) problem('The public title, version, creators or license differs from the frozen edition.');
     if (expectedMetadata && !zenodoMetadataMatches(record, expectedMetadata)) problem('The public author identities, source links or publication metadata differ from the frozen edition.');
     const files = Array.isArray(record.files) ? record.files : Object.entries(record.files?.entries || {}).map(([key, file]: [string, any]) => ({ ...file, key }));
-    if (files.length !== 1) problem('The public file set differs from this PDF edition.');
-    const file = files[0], checksum = String(file.checksum || '').toLowerCase();
-    const md5 = crypto.createHash('md5').update(bytes).digest('hex'), expectedSha = sha256(bytes);
-    if ((file.key || file.filename) !== name || Number(file.size ?? file.filesize) !== bytes.length || ![md5, `md5:${md5}`, expectedSha, `sha256:${expectedSha}`].includes(checksum)) problem('The public filename, size or checksum differs from the frozen PDF.');
-    return { snapshot: { id, doi: actualDoi, conceptDoi: actualConcept, title: metadata.title, version: metadata.version, authors, license, ...(expectedMetadata ? { expectedMetadata } : {}), name, size: bytes.length, checksum }, fileUrl: file.links?.content || file.links?.download || file.links?.self };
+    const expected = expectedFiles || [{ artifact: 'publication.pdf' as const, bytes, sha256: sha256(bytes) }];
+    if (files.length !== expected.length) problem('The public file set differs from this edition.');
+    const observed = expected.map(item => {
+        const target = expectedFiles ? zenodoArtifactName(profile, item.artifact) : name;
+        const matches = files.filter(file => (file.key || file.filename) === target);
+        if (matches.length !== 1) problem('The public file set contains a missing or repeated filename.');
+        const file = matches[0], checksum = String(file.checksum || '').toLowerCase(), md5 = crypto.createHash('md5').update(item.bytes).digest('hex');
+        if (Number(file.size ?? file.filesize) !== item.bytes.length || ![md5, `md5:${md5}`, item.sha256, `sha256:${item.sha256}`].includes(checksum)) problem('The public filename, size or checksum differs from a frozen artifact.');
+        return { artifact: item.artifact, name: target, size: item.bytes.length, checksum, fileUrl: file.links?.content || file.links?.download || file.links?.self };
+    });
+    return { snapshot: { id, doi: actualDoi, conceptDoi: actualConcept, title: metadata.title, version: metadata.version, authors, license, ...(expectedMetadata ? { expectedMetadata } : {}), files: observed }, fileUrl: observed.find(file => file.artifact === 'publication.pdf')?.fileUrl, files: observed };
 }
 
 /** Verification reads only public endpoints and writes only its own local observation receipt. */
@@ -141,16 +148,30 @@ export async function verifyPublishedEdition(store: PublicationStore, options: P
             record: { ...notChecked, url: recordUrl }, file: { ...notChecked, expectedBytes: bytes.length }, doi: { ...notChecked, url: doiUrl, resolver } };
         const client = new PublicReader(options, origin);
         const expectedMetadata = manifest.plan.projectMetadata !== undefined ? zenodoPublicationMetadata(profile, build) : undefined;
+        const artifacts = build.publicArtifacts ? await publicArtifactBytes(store, build) : undefined;
         try {
-            const first = publicRecord(await client.record(id), profile, id, doi, conceptDoi, zenodoFileName(profile), bytes, expectedMetadata);
+            const first = publicRecord(await client.record(id), profile, id, doi, conceptDoi, zenodoFileName(profile), bytes, expectedMetadata, artifacts);
             result.record = { status: 'passed', detail: 'The anonymous public record matches the edition DOI, work DOI, title, version, creators, license and PDF file metadata.', url: recordUrl, httpStatus: 200 };
             try {
-                const fileUrl = first.fileUrl || `${origin}/records/${id}/files/${encodeURIComponent(zenodoFileName(profile))}`;
+                const fileUrl = first.fileUrl || `${origin}/records/${id}/files/${encodeURIComponent(zenodoArtifactName(profile, 'publication.pdf'))}`;
                 const downloaded = await client.download(fileUrl, bytes.length);
                 result.file = { status: downloaded.sha256 === build.pdfSha256 && downloaded.bytes === bytes.length ? 'passed' : 'failed', detail: downloaded.sha256 === build.pdfSha256 && downloaded.bytes === bytes.length ? 'The anonymously downloaded PDF matches the frozen PDF byte count and SHA-256.' : 'The anonymously downloaded PDF differs from the frozen edition.', url: downloaded.url, expectedBytes: bytes.length, observedBytes: downloaded.bytes, observedSha256: downloaded.sha256, httpStatus: 200 };
             } catch (error) { result.file = { ...result.file, ...observation(error, result.file.url), expectedBytes: bytes.length }; }
+            if (artifacts) {
+                result.files = [];
+                for (const artifact of artifacts) {
+                    const name = zenodoArtifactName(profile, artifact.artifact);
+                    const item = { artifact: artifact.artifact, fileName: name, expectedSha256: artifact.sha256 };
+                    if (artifact.artifact === 'publication.pdf') { result.files.push({ ...item, ...result.file }); continue; }
+                    const url = first.files.find(file => file.artifact === artifact.artifact)?.fileUrl || `${origin}/records/${id}/files/${encodeURIComponent(name)}`;
+                    try {
+                        const downloaded = await client.download(url, artifact.bytes.length), passed = downloaded.sha256 === artifact.sha256 && downloaded.bytes === artifact.bytes.length;
+                        result.files.push({ ...item, status: passed ? 'passed' : 'failed', detail: passed ? 'The anonymously downloaded artifact matches its frozen byte count and SHA-256.' : 'The publicly downloaded artifact differs from this edition.', observedSha256: downloaded.sha256, url: downloaded.url });
+                    } catch (error) { result.files.push({ ...item, ...observation(error, url) }); }
+                }
+            }
             if (result.file.status === 'passed') try {
-                const after = publicRecord(await client.record(id), profile, id, doi, conceptDoi, zenodoFileName(profile), bytes, expectedMetadata);
+                const after = publicRecord(await client.record(id), profile, id, doi, conceptDoi, zenodoFileName(profile), bytes, expectedMetadata, artifacts);
                 if (canonical(first.snapshot) !== canonical(after.snapshot)) problem('The public record changed during the PDF download. Retry verification.');
             } catch (error) { result.record = observation(error, recordUrl); }
             try {
@@ -159,7 +180,7 @@ export async function verifyPublishedEdition(store: PublicationStore, options: P
             } catch (error) { result.doi = { ...observation(error, doiUrl), resolver }; }
             if (remote.environment === 'sandbox' && result.doi.httpStatus === 404) result.doi.detail = 'Zenodo sandbox states that test DOIs are not real and do not resolve. This test DOI does not establish production DOI registration or resolution.';
         } catch (error) { result.record = observation(error, recordUrl); }
-        const states = [result.record, result.file, result.doi].map(item => item.status);
+        const states = [result.record, result.file, result.doi, ...(result.files || [])].map(item => item.status);
         result.status = states.includes('failed') ? 'failed' : states.every(state => state === 'passed') ? 'verified' : 'pending';
         result.checkedAt = new Date().toISOString(); await store.writeVerification(result); return result;
     });

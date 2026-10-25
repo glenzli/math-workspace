@@ -36,6 +36,8 @@ import { testArchives, testArchiveReaderApi } from './archives.test.mjs';
 import { testReaderArchiveVolumes } from './reader-archive-volume.test.mjs';
 import { testArchiveVolumes } from './archive-volumes.test.mjs';
 import { testPublications } from './publications.test.mjs';
+import { testPublicationBundle } from './publication-bundle.test.mjs';
+import { testPublicationRepository } from './publication-repository.test.mjs';
 import { testPublicationVerification } from './publication-verification.test.mjs';
 import { testReaderPublication } from './reader-publication.test.mjs';
 import { testPublicationPdfRuntime } from './publication-pdf-runtime.test.mjs';
@@ -2101,7 +2103,9 @@ async function testReaderPluginMcpConfig() {
                     'CODEX_ELECTRON_RESOURCES_PATH',
                     'CODEX_CLI_PATH',
                     'XDG_CACHE_HOME',
-                    'ZENODO_TOKEN'
+                    'ZENODO_TOKEN',
+                    'GITHUB_TOKEN',
+                    'GITLAB_TOKEN'
                 ]
             }
         }
@@ -3051,6 +3055,8 @@ const tests = [
     ['academic archive Reader API', testArchiveReaderApi],
     ['volume and total signing Reader workflow', testReaderArchiveVolumes],
     ['selected-chapter PDF publication and DOI lifecycle', testPublications],
+    ['complete publication artifact scope and Lean packages', testPublicationBundle],
+    ['publication repository delivery and hosted release recovery', testPublicationRepository],
     ['published Zenodo record, PDF bytes and DOI verification', testPublicationVerification],
     ['Reader publication workflow and project boundaries', testReaderPublication],
     ['publication PDF runtime packaging and bound transport', testPublicationPdfRuntime],

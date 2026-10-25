@@ -6,7 +6,7 @@ import { mergeWorkMetadata, type WorkMetadata, type WorkAuthor } from '../../../
 import { discoverPublicationMatter, resolvePublicationMatter, hasPublicationContinuedManuscript } from '../../publication/matter';
 import type {
     PublicationArtifact, PublicationBuild, PublicationInspection, PublicationPlan,
-    PublicationProfile, PublicationProfileRecord, PublicationStatus, PublicationManifest, PublicationUploadPlan, PublicationPage
+    PublicationProfile, PublicationProfileRecord, PublicationStatus, PublicationManifest, PublicationUploadPlan, PublicationPage, PublicationRepositoryPlan
 } from '../../publication/types';
 
 interface PublicationContext { language: 'zh' | 'en'; manuscriptLanguage?: 'zh' | 'en'; token: string; project: string }
@@ -15,6 +15,33 @@ interface PublicationJob {
     result?: any; error?: string;
 }
 interface Inspection extends PublicationInspection { job?: PublicationJob }
+
+const deliveryCopy = {
+    zh: { title: '本版文件与公开范围', enabled: '准备完整发布文件', hint: '只公开本版选中的稿件及资源。Lean 工程会包含必要的本地依赖，保留锁定的远端依赖版本。',
+        extra: '额外公开文件（项目内路径，每行一个）', lean: '随本版发布的 Lean 工程', repository: '公开仓库', repositoryEnabled: '同步到一个公开仓库', url: '仓库地址', branch: '分支', tag: '本版标签', directory: '本版目录', provider: '仓库服务', git: '普通 Git 镜像（成品也存入本版目录）',
+        connection: '发布连接', tokenEnv: '服务端凭据的环境变量名', connectionHint: '仓库推送使用本机已配置的 Git 身份；GitHub/GitLab 的 Release 附件使用服务端凭据。页面不接收凭据值。',
+        repositoryHint: '每一版使用新目录和新标签。保留仓库中已有文件，GitHub/GitLab 的 PDF 与压缩包作为 Release 附件发布。',
+        files: '本版公开文件', build: '生成本版发布文件', report: '形式化与审阅报告', unverified: '尚无有效构建证据', passed: '构建证据有效', stale: '证据已过期', failed: '构建未通过',
+        evidenceHint: '构建结果、Lean 关联范围和人工对应审阅分别记录。准备文件不自动运行 Lean，也不会安装工具链或依赖。',
+        reviewRepository: '查看仓库同步差异', publishRepository: '提交并发布到仓库', verifyRepository: '核验仓库与附件', confirmRepository: '我已检查公开文件、目标分支和标签，同意推送并发布这一版。',
+        pending: '尚未发布', published: '已发布', unknown: '结果待核对，可重新检查并续接', verified: '公开核验通过', verificationPending: '公开核验尚未通过',
+        needConnection: '请先配置本地 Git 和服务端发布连接。', reviewHint: '检查下面的完整文件清单；任何目标或源文件变化都需要重新审阅。',
+        source: '书稿源码包', leanZip: 'Lean 工程包', checksum: '文件校验清单', cff: '引用文件', compiled: '本版展开稿',
+        targets: '各目标进度', local: '本地文件', notConfigured: '未选择', autoZenodo: '若仓库已开启 GitHub → Zenodo 自动归档，请接入其生成的记录，继续同一个作品。',
+        ordinary: '仅生成 PDF（旧方案）' },
+    en: { title: 'Edition files & public scope', enabled: 'Prepare complete publication files', hint: 'Publish only this edition’s selected manuscripts and resources. Lean packages include required local dependencies and pinned remote dependency versions.',
+        extra: 'Additional public files (project paths, one per line)', lean: 'Lean projects included in this edition', repository: 'Public repository', repositoryEnabled: 'Deliver to a public repository', url: 'Repository URL', branch: 'Branch', tag: 'Edition tag', directory: 'Edition directory', provider: 'Repository service', git: 'Generic Git mirror (artifacts are also committed)',
+        connection: 'Publication connection', tokenEnv: 'Server credential environment variable', connectionHint: 'Git pushes use the existing local Git identity. GitHub/GitLab release assets use server credentials. This page never accepts credential values.',
+        repositoryHint: 'Use a new directory and tag for each edition. Existing repository files are preserved. GitHub/GitLab PDFs and packages are uploaded as release assets.',
+        files: 'Public edition files', build: 'Build edition publication files', report: 'Formalization & review report', unverified: 'No current build evidence', passed: 'Current passing build evidence', stale: 'Evidence is stale', failed: 'Build did not pass',
+        evidenceHint: 'Build results, Lean anchors and human correspondence reviews are recorded separately. Preparing files does not run Lean or install toolchains or dependencies.',
+        reviewRepository: 'Review repository changes', publishRepository: 'Commit and publish to repository', verifyRepository: 'Verify repository and assets', confirmRepository: 'I have checked the public files, target branch and tag, and approve pushing and publishing this edition.',
+        pending: 'Not published', published: 'Published', unknown: 'Outcome needs checking; review and resume', verified: 'Public verification passed', verificationPending: 'Public verification has not passed',
+        needConnection: 'Configure local Git and the server publication connection first.', reviewHint: 'Review the complete file list below. Source or destination changes require a fresh review.',
+        source: 'Manuscript source package', leanZip: 'Lean project package', checksum: 'Artifact checksums', cff: 'Citation file', compiled: 'Compiled edition manuscript',
+        targets: 'Destination progress', local: 'Local files', notConfigured: 'Not selected', autoZenodo: 'If GitHub → Zenodo archiving is enabled, attach its generated record and continue the same work.',
+        ordinary: 'PDF only (legacy plan)' }
+};
 
 const copy = {
     zh: {
@@ -27,9 +54,9 @@ const copy = {
         manualMatterHint: '按下面的条目编排前后文，仓库中的其他前后文不会另外加入。切换来源时保留已有的手动条目。',
         emptyRepositoryMatter: '所选书卷中尚无相应稿件。可在仓库中创建，或切换为手动编排。', volumeMatterPlacement: '保留在所属卷内',
         sourceInDetails: '可在“版面与信息”中查看前后文并切换来源。', moveUp: '上移', moveDown: '下移',
-        title: 'PDF 出版', close: '关闭', refresh: '刷新出版状态', loading: '正在读取出版计划…',
-        intro: '选择这次出版的章节，审阅范围与版面，再生成可留存的 PDF。每一版都保留独立的文件与标识。',
-        steps: ['章节', '版面与信息', '审阅范围', 'PDF 与 DOI'], plan: '出版计划', newPlan: '新建计划',
+        title: '作品发布', close: '关闭', refresh: '刷新出版状态', loading: '正在读取出版计划…',
+        intro: '选择本版章节，审阅范围与版面，再准备 PDF、源码及所选 Lean 工程。每一版都保留独立的文件与发布记录。',
+        steps: ['章节', '版面与信息', '审阅范围', '文件与发布'], plan: '出版计划', newPlan: '新建计划',
         planName: '计划名称', planHint: '用于再次打开这份计划；名称可以包含字母、数字和短横线。',
         work: '作品标识', workHint: '同一作品的后续版本沿用这个标识。', save: '保存出版计划', saved: '出版计划已保存。',
         selectHint: '只纳入已勾选的章节，并按下面的顺序排版。', all: '全选', none: '清空选择',
@@ -99,9 +126,9 @@ const copy = {
         manualMatterHint: 'Use the entries below. Other repository front and back matter is not added. Existing manual entries are retained when switching sources.',
         emptyRepositoryMatter: 'No matching manuscripts in the selected books and volumes. Create them in the repository or switch to manual arrangement.', volumeMatterPlacement: 'Kept within its volume',
         sourceInDetails: 'View front and back matter and switch sources in Layout & details.', moveUp: 'Move up', moveDown: 'Move down',
-        title: 'PDF publication', close: 'Close', refresh: 'Refresh publication status', loading: 'Loading publication plans…',
-        intro: 'Select this edition’s chapters, review its scope and layout, then create a PDF to keep. Each edition retains its own files and identity.',
-        steps: ['Chapters', 'Layout & details', 'Review scope', 'PDF & DOI'], plan: 'Publication plan', newPlan: 'New plan',
+        title: 'Work publication', close: 'Close', refresh: 'Refresh publication status', loading: 'Loading publication plans…',
+        intro: 'Select this edition’s chapters, review its scope and layout, then prepare its PDF, sources and selected Lean projects. Each edition retains its own files and publication records.',
+        steps: ['Chapters', 'Layout & details', 'Review scope', 'Files & publication'], plan: 'Publication plan', newPlan: 'New plan',
         planName: 'Plan name', planHint: 'Use letters, numbers and hyphens to identify this reusable plan.',
         work: 'Work identity', workHint: 'Keep this identity for later versions of the same work.', save: 'Save publication plan', saved: 'Publication plan saved.',
         selectHint: 'Only checked chapters are included, in the order shown below.', all: 'Select all', none: 'Clear selection',
@@ -205,6 +232,8 @@ export class ReaderPublication {
     private build?: PublicationBuild;
     private manifest?: PublicationManifest;
     private uploadPlan?: PublicationUploadPlan;
+    private repositoryPlan?: PublicationRepositoryPlan;
+    private repositoryConfirmed = false;
     private job?: PublicationJob;
     private busy = false;
     private dirty = false;
@@ -221,6 +250,7 @@ export class ReaderPublication {
     private readonly handledJobs = new Set<string>();
     constructor(private readonly context: () => PublicationContext) {}
     private words() { return readerWords(() => copy[this.context().language]); }
+    private deliveryWords() { return readerWords(() => deliveryCopy[this.context().language]); }
     private current(generation: number): boolean {
         const context = this.context();
         return !!this.dialog && generation === this.generation && this.project === context.project && this.token === context.token;
@@ -236,7 +266,7 @@ export class ReaderPublication {
         ++this.generation; this.controller.abort(); if (this.timer) clearTimeout(this.timer); this.timer = undefined;
         this.clearPreview(); for (const url of this.blobs) URL.revokeObjectURL(url); this.blobs.clear();
         this.dialog?.close(); this.dialog?.remove(); this.dialog = undefined; this.content = undefined; this.live = undefined;
-        this.busy = false; this.publishConfirmed = false; this.versionConfirmed = false;
+        this.busy = false; this.publishConfirmed = false; this.versionConfirmed = false; this.repositoryConfirmed = false; this.repositoryPlan = undefined;
         if (returnFocus?.isConnected) returnFocus.focus({ preventScroll: true });
     }
     async open(): Promise<void> {
@@ -313,6 +343,7 @@ export class ReaderPublication {
         } else if (job.action === 'build' && result?.profileId === this.profile?.id) {
             this.build = result; this.manifest = undefined; this.step = 3;
         } else if (job.action === 'review-upload' && result?.profileId === this.profile?.id) this.uploadPlan = result;
+        else if (job.action === 'review-repository' && result?.profileId === this.profile?.id && result.buildId === this.build?.id) this.repositoryPlan = result;
     }
     private chooseProfile(record?: PublicationProfileRecord): void {
         ++this.viewRequest;
@@ -329,6 +360,7 @@ export class ReaderPublication {
             && !!(found.frontMatter.length || found.backMatter.length || found.volumeMatter.length);
         if (detected) p.matter = { ...p.matter, automatic: true };
         this.revision = record?.revision ?? null; this.status = undefined; this.plan = undefined; this.build = undefined; this.manifest = undefined; this.uploadPlan = undefined;
+        this.repositoryPlan = undefined; this.repositoryConfirmed = false;
         this.dirty = !record || detected; this.scopeConfirmed = false; this.publishConfirmed = false; this.versionConfirmed = false;
     }
     private async readStatus(generation = this.generation): Promise<void> {
@@ -347,6 +379,7 @@ export class ReaderPublication {
         }
     }
     private changed(): void {
+        this.repositoryPlan = undefined; this.repositoryConfirmed = false;
         this.dirty = true; this.plan = undefined; this.uploadPlan = undefined; this.scopeConfirmed = false; this.publishConfirmed = false;
         this.content?.querySelector<HTMLButtonElement>('[data-build]')?.setAttribute('disabled', '');
     }
@@ -538,6 +571,7 @@ export class ReaderPublication {
     private renderDetails(parent: HTMLElement): void {
         const w = this.words(), p = this.profile!, grid = node('div', '', 'publication-fields');
         this.renderMetadata(parent);
+        this.renderDeliveryOptions(parent);
         readerLabel(this.input(grid, w.planName, p.id, value => {
             p.id = value; this.revision = null; this.status = undefined; this.build = undefined; this.manifest = undefined; ++this.viewRequest;
         }, false, () => this.words().planHint), () => this.words().planName);
@@ -676,6 +710,88 @@ export class ReaderPublication {
         const next = readerLabel(icon(this.words().steps[this.step + 1], 'chevron-right', () => { ++this.step; this.render(); }, true), () => this.words().steps[this.step + 1]);
         const footer = node('div', '', 'publication-actions publication-next'); footer.append(next); parent.append(footer);
     }
+    private renderDeliveryOptions(parent: HTMLElement): void {
+        const w = this.deliveryWords(), p = this.profile!, section = readerLabel(this.section(parent, w.title), () => this.deliveryWords().title);
+        readerLabel(this.check(section, w.enabled, !!p.delivery, value => { p.delivery = value ? { extraFiles: [], leanProjects: [] } : undefined; this.changed(); this.render(); }), () => this.deliveryWords().enabled);
+        section.append(readerLabel(node('p', p.delivery ? w.hint : w.ordinary, 'publication-hint'), () => this.profile?.delivery ? this.deliveryWords().hint : this.deliveryWords().ordinary));
+        const delivery = p.delivery; if (!delivery) return;
+        readerLabel(this.input(section, w.extra, (delivery.extraFiles || []).join('\n'), value => { delivery.extraFiles = value.split('\n').map(item => item.trim()).filter(Boolean); }, true), () => this.deliveryWords().extra);
+        const projects = readerLabel(this.section(section, w.lean), () => this.deliveryWords().lean);
+        for (const project of this.inspection?.leanProjects || []) {
+            this.check(projects, `${project.key} · ${project.root || '.'}`, (delivery.leanProjects || []).includes(project.key), checked => {
+                delivery.leanProjects = [...new Set(checked ? [...(delivery.leanProjects || []), project.key] : (delivery.leanProjects || []).filter(key => key !== project.key))];
+                this.changed();
+            });
+        }
+        projects.append(readerLabel(node('p', w.evidenceHint, 'publication-hint'), () => this.deliveryWords().evidenceHint));
+        readerLabel(this.check(section, w.repositoryEnabled, !!delivery.repository, enabled => {
+            delivery.repository = enabled ? { url: p.repository || this.inspection?.metadata?.value.repository || '', branch: 'main', tag: `v${p.version.replace(/[^a-zA-Z0-9._-]/g, '_')}`, directory: `editions/${p.version.replace(/[^a-zA-Z0-9._-]/g, '_')}`, provider: 'github' } : undefined;
+            this.changed(); this.render();
+        }), () => this.deliveryWords().repositoryEnabled);
+        const target = delivery.repository; if (!target) return;
+        const fields = node('div', '', 'publication-fields');
+        for (const key of ['url', 'branch', 'tag', 'directory'] as const) readerLabel(this.input(fields, w[key], target[key], value => { target[key] = value; }), () => this.deliveryWords()[key]);
+        const label = readerLabel(node('label', w.provider, 'publication-field'), () => this.deliveryWords().provider), select = node('select'); readerAttribute(select, 'aria-label', () => this.deliveryWords().provider);
+        for (const provider of ['github', 'gitlab', 'git'] as const) { const option = readerLabel(node('option', provider === 'git' ? w.git : provider === 'github' ? 'GitHub' : 'GitLab'), () => provider === 'git' ? this.deliveryWords().git : provider === 'github' ? 'GitHub' : 'GitLab'); option.value = provider; select.append(option); }
+        select.value = target.provider; select.addEventListener('change', () => { target.provider = select.value as typeof target.provider; delete target.tokenEnv; this.changed(); this.render(); }); label.append(select); fields.append(label); section.append(fields);
+        section.append(readerLabel(node('p', w.repositoryHint, 'publication-hint'), () => this.deliveryWords().repositoryHint));
+        if (target.provider !== 'git') {
+            const connection = node('details', '', 'publication-section'); connection.append(readerLabel(node('summary', w.connection), () => this.deliveryWords().connection));
+            readerLabel(this.input(connection, w.tokenEnv, target.tokenEnv || (target.provider === 'github' ? 'GITHUB_TOKEN' : 'GITLAB_TOKEN'), value => { target.tokenEnv = value; }), () => this.deliveryWords().tokenEnv);
+            connection.append(readerLabel(node('p', w.connectionHint, 'publication-hint'), () => this.deliveryWords().connectionHint)); section.append(connection);
+        }
+    }
+    private renderPublicScope(parent: HTMLElement, plan: PublicationPlan): void {
+        if (!plan.delivery) return;
+        const w = this.deliveryWords(), details = node('details', '', 'publication-section');
+        details.append(readerLabel(node('summary', `${w.files} (${plan.delivery.files.length})`), () => `${this.deliveryWords().files} (${plan.delivery!.files.length})`));
+        const list = node('ul', '', 'publication-public-files');
+        for (const file of plan.delivery.files) list.append(node('li', `${file.path} · ${file.bytes.toLocaleString()} B`));
+        details.append(list, readerLabel(node('p', w.reviewHint, 'publication-hint'), () => this.deliveryWords().reviewHint)); parent.append(details);
+        const projects = plan.delivery.report?.projects || [];
+        for (const project of projects) {
+            const state = ['passed', 'failed', 'stale'].includes(project.state) ? project.state : 'unverified';
+            parent.append(readerLabel(node('p', `${project.key}: ${w[state]}`, state === 'passed' ? 'publication-hint' : 'publication-warning'), () => `${project.key}: ${this.deliveryWords()[state]}`));
+        }
+        if (projects.length) parent.append(readerLabel(node('p', w.evidenceHint, 'publication-hint'), () => this.deliveryWords().evidenceHint));
+    }
+    private renderRepository(parent: HTMLElement): void {
+        const build = this.build, target = this.manifest?.plan.profile.delivery?.repository;
+        if (!build?.publicArtifacts) return;
+        const w = this.deliveryWords(), section = readerLabel(this.section(parent, w.targets), () => this.deliveryWords().targets);
+        const receipt = this.status?.repositories?.find(item => item.buildId === build.id && item.manifestSha256 === build.manifestSha256);
+        const repositoryState = () => !target ? this.deliveryWords().notConfigured : receipt?.status === 'published' ? this.deliveryWords().published : receipt?.status === 'unknown' ? this.deliveryWords().unknown : this.deliveryWords().pending;
+        const remote = this.status?.remote, currentUpload = remote?.upload?.buildId === build.id;
+        const zenodoState = () => currentUpload && remote?.status === 'published' ? this.deliveryWords().published : remote?.pending ? this.deliveryWords().unknown : this.deliveryWords().pending;
+        section.append(readerLabel(node('p', `${w.local}: ${this.words().completed}`), () => `${this.deliveryWords().local}: ${this.words().completed}`),
+            readerLabel(node('p', `${w.repository}: ${repositoryState()}`), () => `${this.deliveryWords().repository}: ${repositoryState()}`),
+            readerLabel(node('p', `Zenodo: ${zenodoState()}`), () => `Zenodo: ${zenodoState()}`));
+        if (!target) return;
+        const repository = readerLabel(this.section(parent, w.repository), () => this.deliveryWords().repository);
+        repository.append(node('p', target.url), node('p', `${target.branch} → ${target.tag}`), node('p', target.directory));
+        if (target.provider === 'github') repository.append(readerLabel(node('p', w.autoZenodo, 'publication-hint'), () => this.deliveryWords().autoZenodo));
+        if (receipt?.commit) { this.checksum(repository, receipt.commit); const text = () => receipt.verification?.status === 'verified' ? this.deliveryWords().verified : this.deliveryWords().verificationPending; repository.append(readerLabel(node('p', text(), 'publication-hint'), text)); }
+        const inspect = readerLabel(icon(w.reviewRepository, 'scan', () => void this.reviewRepository()), () => this.deliveryWords().reviewRepository);
+        inspect.disabled = this.dirty; repository.append(inspect);
+        const plan = this.repositoryPlan;
+        if (plan?.buildId === build.id && plan.manifestSha256 === build.manifestSha256) {
+            const files = node('details', '', 'publication-section'); files.append(readerLabel(node('summary', `${w.files} (${plan.files.length})`), () => `${this.deliveryWords().files} (${plan.files.length})`));
+            const list = node('ul', '', 'publication-public-files'); plan.files.forEach(file => list.append(node('li', file.path))); files.append(list); repository.append(files);
+            const ready = target.provider === 'git' || !!this.status?.repositoryCredential?.configured;
+            if (!ready) repository.append(readerLabel(node('p', w.needConnection, 'publication-warning'), () => this.deliveryWords().needConnection));
+            const confirmation = readerLabel(this.check(repository, w.confirmRepository, this.repositoryConfirmed, checked => { this.repositoryConfirmed = checked; publish.disabled = !checked || !ready || this.dirty; }), () => this.deliveryWords().confirmRepository); confirmation.dataset.repositoryConfirm = 'true';
+            const publish = readerLabel(icon(w.publishRepository, 'publication', () => {
+                if (this.repositoryConfirmed) void this.remoteAction('publish-repository', { buildId: build.id, manifestSha256: build.manifestSha256, fingerprint: plan.fingerprint, confirmedRepository: true });
+            }), () => this.deliveryWords().publishRepository);
+            publish.disabled = !this.repositoryConfirmed || !ready || this.dirty; repository.append(publish);
+        }
+        if (receipt?.commit) repository.append(readerLabel(icon(w.verifyRepository, 'scan', () => void this.remoteAction('verify-repository', { buildId: build.id, manifestSha256: build.manifestSha256 })), () => this.deliveryWords().verifyRepository));
+    }
+    private async reviewRepository(): Promise<void> {
+        if (!this.profile || !this.build || this.dirty || this.busy) return;
+        const generation = this.generation, result = await this.run('review-repository', { profileId: this.profile.id, buildId: this.build.id, manifestSha256: this.build.manifestSha256 });
+        if (result && this.current(generation)) { this.repositoryPlan = result; this.repositoryConfirmed = false; this.render(); }
+    }
     private renderReview(parent: HTMLElement): void {
         const w = this.words(); parent.append(readerLabel(node('p', w.reviewHint, 'publication-hint'), () => this.words().reviewHint));
         const actions = node('div', '', 'publication-actions'); actions.append(readerLabel(icon(w.review, 'scan', () => void this.review(), true), () => this.words().review)); parent.append(actions);
@@ -717,7 +833,8 @@ export class ReaderPublication {
         if (!toolsReady) parent.append(readerLabel(node('p', w.toolsMissing, 'publication-warning'), () => this.words().toolsMissing));
         const confirmation = readerLabel(this.check(parent, w.acknowledge, this.scopeConfirmed, value => { this.scopeConfirmed = value; build.disabled = !value || !toolsReady; }), () => this.words().acknowledge);
         confirmation.dataset.scopeConfirm = 'true';
-        const build = readerLabel(icon(w.build, 'publication', () => void this.createBuild(), true), () => this.words().build); build.dataset.build = 'true'; build.disabled = !this.scopeConfirmed || !toolsReady;
+        if (plan.delivery) this.renderPublicScope(parent, plan);
+        const build = readerLabel(icon(plan.delivery ? this.deliveryWords().build : w.build, 'publication', () => void this.createBuild(), true), () => this.profile?.delivery ? this.deliveryWords().build : this.words().build); build.dataset.build = 'true'; build.disabled = !this.scopeConfirmed || !toolsReady;
         const footer = node('div', '', 'publication-actions'); footer.append(build); parent.append(footer);
     }
     private renderDelivery(parent: HTMLElement): void {
@@ -732,7 +849,19 @@ export class ReaderPublication {
             this.checksum(edition, build.pdfSha256);
             const actions = node('div', '', 'publication-actions');
             actions.append(readerLabel(icon(w.preview, 'visible', () => void this.artifact('publication.pdf', true)), () => this.words().preview), readerLabel(icon(w.download, 'download', () => void this.artifact('publication.pdf')), () => this.words().download),
-                readerLabel(icon(w.manifest, 'list-plus', () => void this.artifact('manifest.json')), () => this.words().manifest), readerLabel(icon(w.citation, 'copy-source', () => void this.artifact('citation.json')), () => this.words().citation)); edition.append(actions);
+                readerLabel(icon(w.manifest, 'list-plus', () => void this.artifact(build.publicArtifacts ? 'release.json' : 'manifest.json')), () => this.words().manifest), readerLabel(icon(w.citation, 'copy-source', () => void this.artifact('citation.json')), () => this.words().citation)); edition.append(actions);
+            if (build.publicArtifacts) {
+                const names = { 'source.zip': 'source', 'lean.zip': 'leanZip', 'verification.json': 'report', 'checksums.sha256': 'checksum', 'CITATION.cff': 'cff', 'compiled.md': 'compiled' };
+                const extras = node('div', '', 'publication-actions');
+                for (const file of build.publicArtifacts) if (names[file]) {
+                    const label = () => this.deliveryWords()[names[file]];
+                    const action = icon(label(), 'download', () => void this.artifact(file));
+                    action.classList.add('publication-file-action'); action.append(node('span', label()));
+                    extras.append(readerLabel(action, label));
+                }
+                edition.append(extras); if (this.manifest?.plan.delivery) this.renderPublicScope(edition, this.manifest.plan);
+                this.renderRepository(parent);
+            }
         } else parent.append(readerLabel(node('p', w.noBuild, 'publication-hint'), () => this.words().noBuild));
         const doi = readerLabel(this.section(parent, w.doi), () => this.words().doi); doi.append(readerLabel(node('p', w.doiHint, 'publication-hint'), () => this.words().doiHint));
         const manual = node('details', '', 'publication-section'); manual.append(readerLabel(node('summary', w.manual), () => this.words().manual));
@@ -769,6 +898,14 @@ export class ReaderPublication {
                     const check = receipt[key], line = () => `${this.words()[label]}: ${check.status === 'passed' ? this.words().checkPassed : check.status === 'failed' ? this.words().checkFailed : this.words().checkPending}`;
                     section.append(readerLabel(node('p', line()), line));
                 }
+                if (receipt.files) {
+                    const files = node('ul', '', 'publication-public-files');
+                    for (const file of receipt.files) {
+                        const line = () => `${file.fileName}: ${file.status === 'passed' ? this.words().checkPassed : file.status === 'failed' ? this.words().checkFailed : this.words().checkPending}`;
+                        files.append(readerLabel(node('li', line()), line));
+                    }
+                    section.append(files);
+                }
             }
             const verify = readerLabel(icon(w.verifyPublished, 'scan', () => {
                 if (build && remote.recordId) void this.remoteAction('verify-published', { buildId: build.id, pdfSha256: build.pdfSha256, recordId: remote.recordId });
@@ -800,7 +937,7 @@ export class ReaderPublication {
                     section.append(files.length ? list : readerLabel(node('p', w.filesUnchanged, 'publication-hint'), () => this.words().filesUnchanged));
                 }
                 if (this.uploadPlan.blocked.length) changes.append(readerLabel(node('p', w.blockedHint, 'publication-warning'), () => this.words().blockedHint));
-                const upload = readerLabel(icon(w.uploadFiles, 'save', () => void this.remoteAction('upload', { buildId: build.id, pdfSha256: build.pdfSha256, remoteRevision: remote.revision, uploadFingerprint: this.uploadPlan?.fingerprint })), () => this.words().uploadFiles);
+                const upload = readerLabel(icon(w.uploadFiles, 'save', () => void this.remoteAction('upload', { buildId: build.id, pdfSha256: build.pdfSha256, manifestSha256: build.manifestSha256, remoteRevision: remote.revision, uploadFingerprint: this.uploadPlan?.fingerprint })), () => this.words().uploadFiles);
                 upload.disabled = !credentialReady || this.dirty || this.uploadPlan.blocked.length > 0; changes.append(upload);
             }
             zenodo.append(readerLabel(node('p', w.needBuildReserved, 'publication-hint'), () => this.words().needBuildReserved));
@@ -812,7 +949,7 @@ export class ReaderPublication {
                     node('p', frozenProfile?.description || ''), readerLabel(node('p', `${w.versionDoi}: ${remote.versionDoi || w.noDoi}`), () => `${this.words().versionDoi}: ${remote.versionDoi || this.words().noDoi}`));
                 this.checksum(publish, build.pdfSha256);
                 const confirm = readerLabel(this.check(publish, w.publishCheck, this.publishConfirmed, value => { this.publishConfirmed = value; action.disabled = !value || !credentialReady || !this.manifest; }), () => this.words().publishCheck); confirm.dataset.publishConfirm = 'true';
-                const action = readerLabel(icon(w.publish, 'publication', () => { if (this.publishConfirmed && this.manifest) void this.remoteAction('publish', { buildId: build.id, pdfSha256: build.pdfSha256, remoteRevision: remote.revision, recordId: remote.draftId || remote.recordId, confirmedPublication: true }); }, true), () => this.words().publish);
+                const action = readerLabel(icon(w.publish, 'publication', () => { if (this.publishConfirmed && this.manifest) void this.remoteAction('publish', { buildId: build.id, pdfSha256: build.pdfSha256, manifestSha256: build.manifestSha256, remoteRevision: remote.revision, recordId: remote.draftId || remote.recordId, confirmedPublication: true }); }, true), () => this.words().publish);
                 action.disabled = !this.publishConfirmed || !credentialReady || !this.manifest; publish.append(action);
             }
         }
@@ -853,12 +990,12 @@ export class ReaderPublication {
     private async remoteAction(action: string, fields: Record<string, unknown>): Promise<void> {
         if (!this.profile || this.busy) return;
         const generation = this.generation;
-        if (action !== 'verify-published' && this.dirty && !await this.save()) return;
-        if (action !== 'verify-published' && this.revision === null && !await this.save()) return;
+        if (!action.startsWith('verify-') && this.dirty && !await this.save()) return;
+        if (!action.startsWith('verify-') && this.revision === null && !await this.save()) return;
         if (!this.current(generation)) return;
         const result = await this.run(action, { profileId: this.profile!.id, expectedRevision: this.revision, ...fields });
         if (!result || !this.current(generation)) return;
-        this.plan = undefined; this.uploadPlan = undefined; this.scopeConfirmed = false; this.publishConfirmed = false; this.versionConfirmed = false;
+        this.plan = undefined; this.uploadPlan = undefined; this.repositoryPlan = undefined; this.repositoryConfirmed = false; this.scopeConfirmed = false; this.publishConfirmed = false; this.versionConfirmed = false;
         this.busy = true; this.render();
         try { await this.readStatus(generation); } catch (error) { if (this.current(generation)) this.report(String(error), true); }
         if (this.current(generation)) { this.busy = false; this.render(); }
@@ -867,7 +1004,7 @@ export class ReaderPublication {
         if (!this.profile || !this.build || !this.status?.remote || this.dirty) return;
         const generation = this.generation;
         const result = await this.run('review-upload', { profileId: this.profile.id, buildId: this.build.id,
-            pdfSha256: this.build.pdfSha256, remoteRevision: this.status.remote.revision });
+            pdfSha256: this.build.pdfSha256, manifestSha256: this.build.manifestSha256, remoteRevision: this.status.remote.revision });
         if (result && this.current(generation)) { this.uploadPlan = result; this.render(); }
     }
     private async run(action: string, fields: Record<string, unknown>): Promise<any | undefined> {
@@ -947,7 +1084,7 @@ export class ReaderPublication {
             if (!response.ok) throw new Error(await response.text());
             const blob = await response.blob(); if (!this.current(generation) || this.build?.id !== build.id || this.profile?.id !== profileId) return;
             const url = URL.createObjectURL(blob); this.blobs.add(url);
-            const anchor = node('a'); anchor.href = url; anchor.download = `${profileId}-${build.version}-${file}`; anchor.click();
+            const anchor = node('a'); anchor.href = url; anchor.download = build.publicArtifacts?.includes(file) ? file : `${profileId}-${build.version}-${file}`; anchor.click();
             setTimeout(() => { URL.revokeObjectURL(url); this.blobs.delete(url); }, 1500);
         } catch (error) { if (this.current(generation)) this.report(String(error), true); }
     }

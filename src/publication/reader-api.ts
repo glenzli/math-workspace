@@ -16,7 +16,7 @@ export interface PublicationReaderJob {
 }
 
 type ReaderPublicationService = Pick<PublicationService,
-    'inspect' | 'save' | 'saveMetadata' | 'plan' | 'build' | 'status' | 'reserveDoi' | 'attachZenodo' | 'reviewUpload' | 'upload' | 'publish' | 'verifyPublished' | 'readArtifact'>;
+    'inspect' | 'save' | 'saveMetadata' | 'plan' | 'build' | 'status' | 'reserveDoi' | 'attachZenodo' | 'reviewUpload' | 'upload' | 'publish' | 'verifyPublished' | 'readArtifact' | 'reviewRepository' | 'publishRepository' | 'verifyRepository'>;
 
 export interface PublicationReaderApiOptions { service?: (root: string) => ReaderPublicationService }
 
@@ -24,8 +24,8 @@ export class PublicationReaderError extends Error {
     constructor(message: string, readonly status = 400) { super(message); }
 }
 
-const ACTIONS = new Set(['save', 'save-metadata', 'review', 'build', 'reserve-doi', 'attach-zenodo', 'review-upload', 'upload', 'publish', 'verify-published']);
-const ARTIFACTS = new Set<PublicationArtifact>(['publication.pdf', 'compiled.md', 'manifest.json', 'citation.json']);
+const ACTIONS = new Set(['save', 'save-metadata', 'review', 'build', 'reserve-doi', 'attach-zenodo', 'review-upload', 'upload', 'publish', 'verify-published', 'review-repository', 'publish-repository', 'verify-repository']);
+const ARTIFACTS = new Set<PublicationArtifact>(['publication.pdf', 'compiled.md', 'manifest.json', 'citation.json', 'source.zip', 'lean.zip', 'verification.json', 'CITATION.cff', 'release.json', 'checksums.sha256']);
 
 /** Admits one publication operation per captured project; modal navigation never owns the job. */
 export class PublicationReaderApi {
@@ -58,6 +58,7 @@ export class PublicationReaderApi {
     start(root: string, input: any): PublicationReaderJob {
         if (!input || typeof input !== 'object' || Array.isArray(input) || !ACTIONS.has(input.action)) throw new PublicationReaderError('Choose a publication operation.');
         if (input.action === 'publish' && input.confirmedPublication !== true) throw new PublicationReaderError('Review this edition and explicitly confirm public publication.');
+        if (input.action === 'publish-repository' && input.confirmedRepository !== true) throw new PublicationReaderError('Review the repository file and ref changes and explicitly confirm publication.');
         if (input.action === 'reserve-doi' && input.mode === 'new-version' && input.confirmedNewVersion !== true) throw new PublicationReaderError('Explicitly confirm a new version of the same work.');
         if (this.jobs.get(root)?.state === 'running') throw new PublicationReaderError('A publication operation is already running in this project.', 409);
         // Freeze the admitted request so later UI or project changes cannot alter its authority.
@@ -78,13 +79,16 @@ export class PublicationReaderApi {
                 else if (body.action === 'attach-zenodo') job.result = await service.attachZenodo(body.profileId, body.expectedRevision,
                     { id: body.id, kind: body.kind });
                 else if (body.action === 'review-upload') job.result = await service.reviewUpload(body.profileId, body.buildId,
-                    { pdfSha256: body.pdfSha256, remoteRevision: body.remoteRevision });
+                    { pdfSha256: body.pdfSha256, remoteRevision: body.remoteRevision, manifestSha256: body.manifestSha256 });
                 else if (body.action === 'upload') job.result = await service.upload(body.profileId, body.buildId,
-                    { pdfSha256: body.pdfSha256, remoteRevision: body.remoteRevision, uploadFingerprint: body.uploadFingerprint });
+                    { pdfSha256: body.pdfSha256, remoteRevision: body.remoteRevision, uploadFingerprint: body.uploadFingerprint, manifestSha256: body.manifestSha256 });
                 else if (body.action === 'verify-published') job.result = await service.verifyPublished(body.profileId, body.buildId,
                     { pdfSha256: body.pdfSha256, recordId: body.recordId });
+                else if (body.action === 'review-repository') job.result = await service.reviewRepository(body.profileId, body.buildId, body.manifestSha256);
+                else if (body.action === 'publish-repository') job.result = await service.publishRepository(body.profileId, body.buildId, { manifestSha256: body.manifestSha256, fingerprint: body.fingerprint });
+                else if (body.action === 'verify-repository') job.result = await service.verifyRepository(body.profileId, body.buildId, body.manifestSha256);
                 else job.result = await service.publish(body.profileId, body.buildId,
-                    { pdfSha256: body.pdfSha256, remoteRevision: body.remoteRevision, recordId: body.recordId });
+                    { pdfSha256: body.pdfSha256, remoteRevision: body.remoteRevision, recordId: body.recordId, manifestSha256: body.manifestSha256 });
                 job.state = 'completed'; job.phase = 'Completed';
             } catch (error) {
                 job.state = 'failed'; job.phase = 'Failed'; job.error = error instanceof Error ? error.message : String(error);

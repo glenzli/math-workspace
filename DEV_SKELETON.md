@@ -20,7 +20,7 @@
 - `src/cli/**`, `src/reader/**`: primary CLI and localhost Reader implementation.
 - `src/manuscript/**`: shared read-only page-creation plans and explicit no-overwrite manuscript creation; the CLI performs source writes, while Reader prepares the native-conversation handoff.
 - `src/archive/**`: project-owned academic evidence, immutable snapshots, Sigstore verification, format conversion, and archive publication; Reader and MCP projections use this owner.
-- `src/publication/**`: project publication metadata, edition overrides, scoped structural matter discovery, frozen PDF/citation artifacts, and manual or Zenodo DOI/version lifecycle; source-archive signatures remain independent.
+- `src/publication/**`: project publication metadata, edition overrides, frozen PDF/public-source/Lean packages, reviewed repository and hosted-release delivery, and manual or Zenodo DOI/version lifecycle. Public files are an explicit subset of private build inputs; each target owns its recovery and verification receipt. Source-archive signatures remain independent.
 - `src/lean/**`: deterministic anchors/build facts, explicit elaborated evidence, read-only local Lean language sessions, and atomic per-object human review/audit artifacts. Codex assistance writes only separately bound candidate metadata; human verdicts remain explicit. Source/evidence freshness, candidates and human verdicts are independent; snapshots and decision history stay bounded.
 - `src/mcp/reader-app*.ts`：MCP Reader UI 资源、侧边栏与会话入口，以及独立视图的本地传输和生命周期；正文渲染仍由 Reader 负责。
 - `src/codex/**`: explicit Codex Desktop file-handler setup and source-location handoff into the Reader.
