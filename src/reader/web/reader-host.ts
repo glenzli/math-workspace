@@ -124,7 +124,8 @@ export async function initializeReaderHost(): Promise<void> {
     if (initial.pagePath) state.scrollTop = undefined;
     saved = { projectRoot: state.projectRoot, pagePath: state.pagePath, scrollTop: state.scrollTop,
         ...(saved.uiPreferences ? { uiPreferences: saved.uiPreferences } : {}) };
-    await call('reader_view', { viewKey, launcher: initial?.launcher === true, ...(state.projectRoot ? { projectRoot: state.projectRoot } : {}) });
+    await call('reader_view', { viewKey, launcher: initial?.launcher === true,
+        ...(state.projectRoot ? { projectRoot: state.projectRoot } : {}), ...(state.pagePath ? { pagePath: state.pagePath } : {}) });
     const query = new URLSearchParams();
     if (state.pagePath) query.set('path', state.pagePath);
     if (state.scrollTop) query.set('readerScroll', String(state.scrollTop));
@@ -153,7 +154,8 @@ async function recoverReaderView(generation: number): Promise<void> {
     if (stopped) throw new Error('Math Workspace panel is closed.');
     if (generation !== viewGeneration) return;
     if (!recovering) recovering = (async () => {
-        await call('reader_view', { viewKey, launcher: true, ...(saved.projectRoot ? { projectRoot: saved.projectRoot } : {}) });
+        await call('reader_view', { viewKey, launcher: true,
+            ...(saved.projectRoot ? { projectRoot: saved.projectRoot } : {}), ...(saved.pagePath ? { pagePath: saved.pagePath } : {}) });
         // The restarted Reader has a new request token even when its revision is unchanged.
         const response = readerResponse(await call('reader_request', { viewKey, route: '/api/state' }));
         if (!response.ok) throw new Error(await response.text());

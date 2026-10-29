@@ -2062,6 +2062,7 @@ async function testReaderMcpServer() {
             'lookup_formal_object',
             'lookup_knowledge',
             'open',
+            'open_file',
             'open_reader',
             'open_workspace',
             'read_archives',
@@ -2073,7 +2074,7 @@ async function testReaderMcpServer() {
             'submit_lean_review_candidates',
             'verify'
         ]);
-        tools.tools.filter(tool => !['open_reader', 'open_workspace', 'reader_view', 'close_reader_view', 'reader_request', 'reader_updates'].includes(tool.name))
+        tools.tools.filter(tool => !['open_file', 'open_reader', 'open_workspace', 'reader_view', 'close_reader_view', 'reader_request', 'reader_updates'].includes(tool.name))
             .forEach(tool => assert.equal(tool._meta, undefined));
 
         const launch = await mcp.request('tools/call', {

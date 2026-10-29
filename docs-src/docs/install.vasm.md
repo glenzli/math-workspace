@@ -132,15 +132,17 @@ npx math-workspace open
 
 `submit_lean_review_candidates` 只保存明确发起的 AI 候选元数据，不能修改正文、Lean 源码或人工结论。Reader 中的“加入草稿”仍须人工核对并主动保存。符号审计查询只读取用户已经运行的缓存，不会静默启动模型。
 
-## 6. 可选 Codex 文件定位
+## 6. Codex 文件阅读器
 
-若希望 Codex 回复中的 `Markdown 文件:行号` 链接直接交给 Reader，可以显式安装 Desktop 文件处理器：
+启用 Math Workspace 插件并重启 Codex 后，在 Markdown 文件的右键菜单或右侧预览的“打开方式”中选择 Math Workspace。原生阅读器直接在当前对话的右侧面板打开；普通 Markdown 无需工作区配置，也不启动外部浏览器。默认阅读器仍由用户选择。
+
+若曾安装旧的外部处理器，先移除它，避免出现重复的 Math Workspace 菜单项：
 
 ```bash
-math-workspace codex-handler install
+math-workspace codex-handler remove
 ```
 
-重启 Codex Desktop 后，从文件链接的“Open in / 打开方式”菜单选择 Math Workspace；按项目保存为首选处理器后，普通点击也会走这条链路。已打开的 Reader 会直接跳转，未启动时则启动本地服务。该命令只维护用户 `~/.codex/config.toml` 中自己的注释块；用 `codex-handler status` 检查，用 `codex-handler remove` 移除。
+`codex-handler install` 仅保留为需要外部浏览器或旧宿主的兼容入口；用 `codex-handler status` 检查。兼容命令只维护用户 `~/.codex/config.toml` 中自己的注释块，更改后重启 Codex。
 
 ## 7. 可选 Lean 对齐
 

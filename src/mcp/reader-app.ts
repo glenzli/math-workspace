@@ -37,6 +37,31 @@ export function registerReaderApp(server: McpServer, defaultRoot?: string): Read
         }
     };
     const pagePath = z.string().optional().describe('Project-relative Markdown page.');
+    // Codex supplies the selected file's local path separately from its opaque resource URI.
+    // Never infer a filesystem path from a resource URI or fall back to another project.
+    server.registerTool('open_file', {
+        title: 'Math Workspace',
+        description: 'Read the explicitly selected local Markdown file in the native side panel.',
+        inputSchema: { file: z.object({ name: z.string().max(4096), resourceUri: z.string().max(8192) }) },
+        annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+        _meta: { ui: { resourceUri: RESOURCE_URI }, 'openai/ui': { entrypoints: [{ type: 'file', extensions: ['.md'] }] } }
+    }, async (_input, extra) => {
+        try {
+            const context = extra._meta?.['openai/resource'];
+            const selected = context && typeof context === 'object' && !Array.isArray(context)
+                ? (context as Record<string, unknown>).path : undefined;
+            if (typeof selected !== 'string' || !path.isAbsolute(selected) || path.extname(selected).toLowerCase() !== '.md') {
+                throw new Error('Choose a local Markdown file through the host file menu.');
+            }
+            const target = await resolveReaderTarget(selected);
+            if (!target.pagePath) throw new Error('The selected Markdown file is unavailable.');
+            return { content: [{ type: 'text' as const, text: 'Math Workspace Reader is ready.' }],
+                structuredContent: { ready: true },
+                _meta: { reader: { launcher: false, projectRoot: target.rootPath, pagePath: target.pagePath } } };
+        } catch (error) {
+            return { isError: true, content: [{ type: 'text' as const, text: error instanceof Error ? error.message : String(error) }] };
+        }
+    });
     for (const entrypoint of ['global', 'thread'] as const) {
         server.registerTool(entrypoint === 'global' ? 'open_workspace' : 'open_reader', {
             title: 'Math Workspace',

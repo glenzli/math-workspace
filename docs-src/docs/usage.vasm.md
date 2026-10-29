@@ -512,26 +512,24 @@ math-workspace archive verify --expected-head <独立保存的链头摘要>
 
 MCP `read_archives` 以 `list`、`history`、`source` 提供分页只读查询。先读归档原稿，再解释历史结论；未经本次核验的材料明确标为 `unchecked`。
 
-## Codex 文件链接定位
+## Codex 文件打开与定位
 
-Codex Desktop 支持用户级自定义文件处理器。安装 Math Workspace 处理器后，Codex 回复中的 Markdown 文件链接可以从“Open in / 打开方式”菜单交给 Reader：
+启用插件后，Codex 的 Markdown 文件右键菜单和右侧预览的“打开方式”菜单会提供原生 Math Workspace 阅读器。选择它后，文件直接在当前对话的右侧面板打开，不启动外部浏览器；也可以主动保存为首选阅读器。没有项目配置时使用纯阅读模式，有配置时启用对应工作区功能。安装或更新后重启 Codex，以刷新文件阅读器列表。
 
-```bash
-math-workspace codex-handler install
-```
-
-安装命令只维护 `~/.codex/config.toml` 中带有 Math Workspace 起止注释的一小段配置，不覆盖其他 Codex 设置。重启 Codex Desktop 后，在文件链接的打开菜单中选择 Math Workspace；也可以把它保存为当前项目的首选处理器。Codex 会传递绝对文件路径以及可用的行列位置。
-
-如果对应项目的 Reader 页面已经打开，处理器会复用本机服务并让现有页面原位跳转；如果服务存在但没有页面连接，则打开精确的 `path + line` URL；如果服务尚未启动，则先启动一个本地 Reader。目标文件必须是已初始化 Math Workspace 项目内的 Markdown 文件。
-
-检查或移除这项用户级集成：
+旧的用户级外部处理器是独立的兼容入口，会启动或复用浏览器 Reader，不是原生侧栏。若之前安装过它，可移除重复菜单项：
 
 ```bash
-math-workspace codex-handler status
 math-workspace codex-handler remove
 ```
 
-这项能力只接管文件定位，不改变 Codex 生成的链接格式，也不把 Math Workspace 变成第二套编辑器或对话界面。
+仅在需要外部浏览器或宿主缺少原生文件阅读器时，显式安装兼容处理器。它传递可用的行列位置，复用已打开的本地 Reader；普通 Markdown 不要求初始化项目：
+
+```bash
+math-workspace codex-handler install
+math-workspace codex-handler status
+```
+
+兼容命令只维护 `~/.codex/config.toml` 中带有 Math Workspace 起止注释的一小段配置，不覆盖其他 Codex 设置；更改后重启 Codex。两条入口都由用户明确选择，不自动接管所有 Markdown，不修改稿件或自动发送对话。
 
 ## AI 工作流接入
 

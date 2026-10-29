@@ -63,8 +63,11 @@ export async function testReaderApps() {
         const tools = (await client.listTools()).tools;
         const global = tools.find(tool => tool.name === 'open_workspace');
         const thread = tools.find(tool => tool.name === 'open_reader');
+        const fileViewer = tools.find(tool => tool.name === 'open_file');
         assert.deepEqual(global._meta['openai/ui'].entrypoints, [{ type: 'global' }]);
         assert.deepEqual(thread._meta['openai/ui'].entrypoints, [{ type: 'thread' }]);
+        assert.deepEqual(fileViewer._meta['openai/ui'].entrypoints, [{ type: 'file', extensions: ['.md'] }]);
+        assert.equal(fileViewer._meta.ui.resourceUri, global._meta.ui.resourceUri);
         assert.equal(global._meta.ui.resourceUri, thread._meta.ui.resourceUri);
         assert.match(global._meta.ui.resourceUri, /reader-v2\.html$/);
         for (const name of ['reader_view', 'reader_request', 'reader_updates', 'close_reader_view']) {
@@ -119,6 +122,30 @@ export async function testReaderApps() {
             return { ...result.structuredContent, text: Buffer.from(result.structuredContent.body, 'base64').toString() };
         };
         const json = async (...args) => JSON.parse((await request(...args)).text);
+        const ordinary = path.join(temporary, 'ordinary notes');
+        const selected = path.join(ordinary, '普通笔记 with spaces.md');
+        await fs.mkdir(ordinary);
+        await fs.writeFile(selected, '# Selected file\n\n$$x^2 = 1$$\n');
+        const fileInput = { file: { name: path.basename(selected), resourceUri: 'codex-resource://selected/opaque' } };
+        const fileSeed = await client.callTool({ name: 'open_file', arguments: fileInput,
+            _meta: { 'openai/resource': { path: selected } } });
+        assert.equal(fileSeed.isError, undefined, JSON.stringify(fileSeed));
+        assert.deepEqual(fileSeed._meta.reader, { launcher: false, projectRoot: await fs.realpath(ordinary), pagePath: path.basename(selected) });
+        const selectedKey = '9'.repeat(32);
+        await open(selectedKey, fileSeed._meta.reader);
+        const selectedState = await json(selectedKey, '/api/state');
+        assert.equal(selectedState.mode, 'reading');
+        assert.deepEqual(selectedState.pages.map(page => page.filePath), [path.basename(selected)]);
+        assert.match((await json(selectedKey, '/api/page?path=' + encodeURIComponent(path.basename(selected)))).content, /Selected file/);
+        await client.callTool({ name: 'close_reader_view', arguments: { viewKey: selectedKey } });
+        await assert.rejects(fs.access(path.join(ordinary, '.math-workspace')));
+        for (const metadata of [undefined, {}, { 'openai/resource': { path: 'relative.md' } }, { 'openai/resource': { path: selected + '.txt' } }]) {
+            const rejected = await client.callTool({ name: 'open_file', arguments: fileInput, ...(metadata ? { _meta: metadata } : {}) });
+            assert.equal(rejected.isError, true, 'Missing or invalid host selection must never open the default project.');
+        }
+        const configuredSeed = await client.callTool({ name: 'open_file', arguments: fileInput,
+            _meta: { 'openai/resource': { path: path.join(roots[0], 'book1/01-foundations.md') } } });
+        assert.deepEqual(configuredSeed._meta.reader, { launcher: false, projectRoot: await fs.realpath(roots[0]), pagePath: 'book1/01-foundations.md' });
         const first = 'a'.repeat(32), second = 'b'.repeat(32), launcher = 'c'.repeat(32);
         await open(first, { projectRoot: roots[0] }); await open(second, { projectRoot: roots[1] }); await open(launcher, { launcher: true });
         assert.equal((await json(first, '/api/state')).rootName, 'first');
@@ -209,6 +236,7 @@ async function testReaderAppBridge() {
     assert.ok(open); const key = open.params.arguments.viewKey;
     assert.match(key, /^[a-f0-9]{32}$/); assert.notEqual(key, oldState.viewKey);
     assert.equal(open.params.arguments.projectRoot, oldState.projectRoot);
+    assert.equal(open.params.arguments.pagePath, oldState.pagePath, 'The selected or restored document must be loaded by the backend.');
     reply(open, { structuredContent: { ready: true } }); await initializing;
     assert.equal(exports.canReferenceReaderInConversation(), true);
     assert.equal(sent.some(message => message.method === 'ui/message'), false, 'Opening a panel must not add a source reference.');
@@ -344,6 +372,7 @@ export async function testReaderViewRecovery() {
         await flush();
         assert.equal(calls('reader_view').length, 2, 'Concurrent navigation and polling failures must reopen exactly one view.');
         assert.equal(calls('reader_view').at(-1).params.arguments.projectRoot, '/selected-project');
+        assert.equal(calls('reader_view').at(-1).params.arguments.pagePath, 'book/current.md');
         assert.equal(calls('reader_view').at(-1).params.arguments.viewKey, fixture.key);
         await fixture.recover();
         assert.equal(calls('reader_updates').at(-1).params.arguments.cursor, 0, 'A new backend must not inherit the old event cursor.');
