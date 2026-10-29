@@ -22,6 +22,7 @@ export async function testReaderPlainMode(){
         const {startReaderServer}=require(temporary+'/bundle/server.cjs');
         const {resolveReaderTarget}=require(temporary+'/bundle/open-target.cjs');
         const renderer=require(temporary+'/bundle/web/formal-renderer.cjs');
+        await testReadingFileProjects({resolveReaderTarget,startReaderServer,renderer,temporary,servers});
         const root=temporary+'/notes';await fs.mkdir(root+'/nested',{recursive:true});
         const content=String.raw`# 7.3 Reading mathematics
 
@@ -100,6 +101,48 @@ Inline $\alpha^2+\beta^2=1$ and \(x+y\).
         h?.app.plainNavigation?.reset();h?.app.fullSearch?.dispose();h?.app.uncommitted?.dispose();h?.app.toolbarPanel?.dispose();h?.app.toolbarMenu?.dispose();h?.restore();
         for(const server of servers)await server.close();await fs.rm(temporary,{recursive:true,force:true});
     }
+}
+async function testReadingFileProjects({resolveReaderTarget,startReaderServer,renderer,temporary,servers}){
+    const root=temporary+'/repository',selected=root+'/docs/README.md';
+    for(const directory of ['.git','docs/images','protocol','资料'])await fs.mkdir(root+'/'+directory,{recursive:true});
+    const content='# Documentation\n\n[Same folder](usage.md) · [Explicit same folder](./usage.md) · [Home](../README.md)\n\n[Protocol](../protocol/evaluation.md#reader-heading-0) · [Encoded](../%E8%B5%84%E6%96%99/a%20b.md) · [Outside](../../outside.md)\n\n![Diagram](images/diagram.svg)\n';
+    await fs.writeFile(selected,content);await fs.writeFile(root+'/docs/usage.md','# Usage\n');
+    await fs.writeFile(root+'/README.md','# Project home\n');await fs.writeFile(root+'/protocol/evaluation.md','# Protocol\n');
+    await fs.writeFile(root+'/资料/a b.md','# Encoded path\n');
+    await fs.writeFile(root+'/docs/images/diagram.svg','<svg xmlns="http://www.w3.org/2000/svg"/>');
+    const target=await resolveReaderTarget(selected);
+    assert.deepEqual(target,{rootPath:root,mode:'reading',pagePath:'docs/README.md'},'A selected file uses its Git project rather than its immediate folder.');
+    assert.equal((await resolveReaderTarget(root+'/docs')).rootPath,root+'/docs','An explicitly selected folder retains its boundary.');
+    const server=await startReaderServer({rootPath:selected,staticRoot:repo+'/out/reader',recentProjectsPath:temporary+'/project-recent.json',locationRegistryPath:temporary+'/project-instances.json'});servers.push(server);
+    const get=async route=>fetch(server.url+route),state=await(await get('/api/state')).json();
+    assert.equal(state.mode,'reading');assert.equal(state.rootName,'repository');assert.equal(state.initialPagePath,'docs/README.md');
+    assert.deepEqual(state.pages.map(page=>page.filePath),['docs/README.md'],'Project discovery loads only the selected document.');
+    const rendered=renderer.renderReadingDocument(renderer.createReadingRenderer(),content,{currentFilePath:'docs/README.md',labels:{},pages:state.pages,language:'en'});
+    for(const file of ['docs/usage.md','README.md','protocol/evaluation.md','资料/a b.md']){
+        assert(rendered.html.includes('data-reader-page="'+file+'"'),file+' resolves relative to the displayed Markdown.');
+        assert.equal((await get('/api/page?path='+encodeURIComponent(file))).status,200,file+' is readable within the project.');
+    }
+    assert.match(rendered.html,/path=protocol%2Fevaluation\.md#reader-heading-0/);
+    assert.match(rendered.html,/data-reader-page="\.\.\/outside.md"/,'An out-of-project link is not silently clamped into the root.');
+    assert.notEqual((await get('/api/page?path=..%2Foutside.md')).status,200);
+    assert(rendered.html.includes('/api/asset?path=docs%2Fimages%2Fdiagram.svg'),'Bare image paths are document-relative too.');
+    assert.equal((await get('/api/asset?path=docs%2Fimages%2Fdiagram.svg')).status,200);
+    // Formal workspaces retain their established root-relative bare link convention.
+    const formal=renderer.renderFormalDocument(renderer.createFormalRenderer(),'[Usage](usage.md)',{currentFilePath:'docs/README.md',labels:{},pages:[],language:'en'});
+    assert.match(formal.html,/data-reader-page="usage.md"/);
+    await fs.mkdir(root+'/nested/.git',{recursive:true});await fs.writeFile(root+'/nested/notes.md','# Nested\n');
+    assert.equal((await resolveReaderTarget(root+'/nested/notes.md')).rootPath,root+'/nested','The nearest nested Git project wins.');
+    await fs.mkdir(root+'/worktree/docs',{recursive:true});await fs.writeFile(root+'/worktree/.git','gitdir: ../.git/worktrees/linked\n');await fs.writeFile(root+'/worktree/docs/notes.md','# Worktree\n');
+    assert.equal((await resolveReaderTarget(root+'/worktree/docs/notes.md')).rootPath,root+'/worktree','A linked worktree gitdir file also marks a project.');
+    await fs.mkdir(root+'/invalid');await fs.writeFile(root+'/invalid/.git','unrelated text\n');await fs.writeFile(root+'/invalid/notes.md','# Invalid marker\n');
+    assert.equal((await resolveReaderTarget(root+'/invalid/notes.md')).rootPath,root,'An arbitrary .git file does not create a project.');
+    await fs.mkdir(root+'/linked');await fs.symlink(root+'/.git',root+'/linked/.git');await fs.writeFile(root+'/linked/notes.md','# Linked marker\n');
+    assert.equal((await resolveReaderTarget(root+'/linked/notes.md')).rootPath,root,'Git marker symlinks do not widen the selected project.');
+    await fs.mkdir(root+'/.math-workspace');await fs.writeFile(root+'/.math-workspace/config.json','{}');
+    assert.equal((await resolveReaderTarget(root+'/nested/notes.md')).mode,'workspace');
+    assert.equal((await resolveReaderTarget(root+'/nested/notes.md')).rootPath,root,'Configured workspaces retain priority.');
+    assert.equal((await resolveReaderTarget(selected,true)).mode,'reading');
+    assert.equal(await fs.readFile(selected,'utf8'),content);
 }
 export async function testReadingDirectoryFiltering(){
     const temporary=await fs.mkdtemp(path.join(os.tmpdir(),'reader-directory-filter-'));

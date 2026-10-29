@@ -388,6 +388,21 @@ function resolveReaderPath(target: string, currentFilePath: string): string {
     return normalizePath(directory + '/' + clean);
 }
 
+/** Ordinary Markdown resolves every relative path from the containing document. */
+function resolveReadingPath(target: string, currentFilePath: string): string {
+    const raw = target.split(/[?#]/, 1)[0];
+    let decoded = raw;
+    try { decoded = decodeURIComponent(raw); } catch { /* Preserve literal malformed percent escapes. */ }
+    const parts = decoded.startsWith('/') ? [] : currentFilePath.split('/').slice(0, -1);
+    for (const part of decoded.split('/')) {
+        if (!part || part === '.') continue;
+        if (part === '..' && parts.length && parts[parts.length - 1] !== '..') parts.pop();
+        else parts.push(part);
+    }
+    // Retain any leading traversal so the server rejects it instead of opening another file.
+    return parts.join('/');
+}
+
 function makePageHref(filePath: string, targetId = ''): string {
     return '?path=' + encodeURIComponent(filePath) + (targetId ? '#formal-' + encodeURIComponent(targetId) : '');
 }
@@ -554,14 +569,14 @@ function installFormalRules(markdown: MarkdownIt): void {
     }
 }
 
-function installWorkspaceAssetRule(markdown: MarkdownIt): void {
+function installWorkspaceAssetRule(markdown: MarkdownIt, resolvePath = resolveReaderPath): void {
     const defaultImage = markdown.renderer.rules.image
         || ((tokens: any[], index: number, options: any, _env: any, self: any) => self.renderToken(tokens, index, options));
     markdown.renderer.rules.image = (tokens: any[], index: number, options: any, env: any, self: any) => {
         const token = tokens[index];
         const source = token.attrGet('src') || '';
         if (source && !/^(?:[a-z][a-z0-9+.-]*:|#|\/\/)/i.test(source)) {
-            const route = readerRoute('/api/asset?path=' + encodeURIComponent(resolveReaderPath(source, env.readerCurrentFilePath || '')));
+            const route = readerRoute('/api/asset?path=' + encodeURIComponent(resolvePath(source, env.readerCurrentFilePath || '')));
             token.attrSet('src', isReaderApp() ? emptyReaderImage : route);
             if (isReaderApp()) token.attrSet('data-reader-asset', route);
         }
@@ -569,7 +584,7 @@ function installWorkspaceAssetRule(markdown: MarkdownIt): void {
     };
 }
 
-function installWorkspaceLinkRule(markdown: MarkdownIt): void {
+function installWorkspaceLinkRule(markdown: MarkdownIt, resolvePath = resolveReaderPath): void {
     const defaultLinkOpen = markdown.renderer.rules.link_open
         || ((tokens: any[], index: number, options: any, _env: any, self: any) => self.renderToken(tokens, index, options));
     markdown.renderer.rules.link_open = (tokens: any[], index: number, options: any, env: any, self: any) => {
@@ -580,10 +595,10 @@ function installWorkspaceLinkRule(markdown: MarkdownIt): void {
         }
         const hashIndex = href.indexOf('#');
         const rawPath = hashIndex >= 0 ? href.slice(0, hashIndex) : href;
-        if (!/\.md$/i.test(rawPath)) {
+        const filePath = resolvePath(rawPath, env.readerCurrentFilePath || '');
+        if (!/\.md$/i.test(filePath)) {
             return defaultLinkOpen(tokens, index, options, env, self);
         }
-        const filePath = resolveReaderPath(rawPath, env.readerCurrentFilePath || '');
         const anchor = hashIndex >= 0 ? href.slice(hashIndex + 1) : '';
         token.attrSet('data-reader-page', filePath);
         token.attrSet('href', '?path=' + encodeURIComponent(filePath) + (anchor ? '#' + encodeURIComponent(anchor) : ''));
@@ -595,8 +610,8 @@ function installWorkspaceLinkRule(markdown: MarkdownIt): void {
 export function createReadingRenderer(): MarkdownIt {
     const markdown = new MarkdownIt({ html: false, linkify: false, typographer: false });
     installMathRules(markdown);
-    installWorkspaceLinkRule(markdown);
-    installWorkspaceAssetRule(markdown);
+    installWorkspaceLinkRule(markdown, resolveReadingPath);
+    installWorkspaceAssetRule(markdown, resolveReadingPath);
     markdown.core.ruler.after('inline', 'reader_source_lines', (state: any) => {
         for (const token of state.tokens) {
             if (token.map && token.nesting !== -1 && token.type !== 'inline') {

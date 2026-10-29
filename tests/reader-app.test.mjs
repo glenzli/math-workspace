@@ -150,6 +150,24 @@ export async function testReaderApps() {
         assert.match((await json(selectedKey, '/api/page?path=' + encodeURIComponent(path.basename(selected)))).content, /Selected file/);
         await client.callTool({ name: 'close_reader_view', arguments: { viewKey: selectedKey } });
         await assert.rejects(fs.access(path.join(ordinary, '.math-workspace')));
+        await fs.mkdir(path.join(ordinary, '.git'));
+        await fs.mkdir(path.join(ordinary, 'docs'));
+        const projectFile = path.join(ordinary, 'docs', 'README.md');
+        await fs.writeFile(projectFile, '# Project documentation\n\n[Other page](../' + path.basename(selected) + ')\n');
+        const projectFileSeed = await client.callTool({ name: 'open_file', arguments: fileInput,
+            _meta: { 'openai/resource': { path: projectFile } } });
+        assert.deepEqual(projectFileSeed._meta.reader, { launcher: false, projectRoot: await fs.realpath(ordinary), pagePath: 'docs/README.md' },
+            'Native file opens retain the selected page while exposing its Git project.');
+        await open(selectedKey, projectFileSeed._meta.reader);
+        const projectFileState = await json(selectedKey, '/api/state');
+        assert.equal(projectFileState.mode, 'reading');
+        assert.deepEqual(projectFileState.pages.map(page => page.filePath), ['docs/README.md']);
+        const fileHeaders = { 'x-math-workspace-token': projectFileState.requestToken, 'x-math-workspace-project': projectFileState.projectId };
+        const projectTree = await json(selectedKey, '/api/reading/directory?path=', { headers: fileHeaders });
+        assert(projectTree.entries.some(entry => entry.path === 'docs' && entry.directory));
+        assert.match((await json(selectedKey, '/api/page?path=' + encodeURIComponent(path.basename(selected)))).content, /Selected file/,
+            'Links to another project folder stay within the same Reader view.');
+        await client.callTool({ name: 'close_reader_view', arguments: { viewKey: selectedKey } });
         for (const metadata of [undefined, {}, { 'openai/resource': { path: 'relative.md' } }, { 'openai/resource': { path: selected + '.txt' } }]) {
             const rejected = await client.callTool({ name: 'open_file', arguments: fileInput, ...(metadata ? { _meta: metadata } : {}) });
             assert.equal(rejected.isError, true, 'Missing or invalid host selection must never open the default project.');
