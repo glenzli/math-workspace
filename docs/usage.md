@@ -121,7 +121,7 @@ An image link in its own paragraph declares an interactive figure when its link 
 Figure #tmp-network (Operator network evaluation): Write the caption in Markdown.
 ```
 
-Ordinary Markdown readers show the image. Math Workspace shows the interactive version in the same place, with a static-image switch and an image fallback if loading fails. Markdown and PDF exports use the saved static image; fenced code examples stay literal. Carry the referenced assets with the published project.
+Ordinary Markdown readers show the image. Math Workspace shows the interactive version in the same place, with a static-image switch and an image fallback if loading fails. Markdown and PDF exports use the saved static image; fenced code examples stay literal. Exports copy actually referenced local static resources with their project-relative tree and original bytes. Ordinary exports include the static fallback without interactive scripts.
 
 Figure HTML must be self-contained, with inline styles, scripts, and required fonts or images. It runs in an isolated frame without access to the Reader DOM, workspace APIs, or external networks. The project owns the content and layout; Math Workspace handles references, isolated display, size synchronization, and static export.
 
@@ -298,13 +298,13 @@ The normal Reader entry is:
 math-workspace open /path/to/project
 ```
 
-You can run `open` from any subdirectory of an initialized project. If no path is supplied and the current directory is outside one, it opens the local project launcher. The lower-level `serve` command remains available for scripts that need explicit launch behavior:
+You can run `open` from any subdirectory of an initialized project. You can also open a Markdown file directly. Without project configuration, the file or current folder opens in reading mode. The lower-level `serve` command remains available for scripts that need explicit launch behavior:
 
 ```bash
 math-workspace serve
 ```
 
-The launcher can use the native folder chooser or reopen a recent project. A selected directory must already contain `.math-workspace/config.json`. Recent-project records stay in local user state and never write project sources or `.math-workspace/`; the browser submits only a recent-project index, while the local Math Workspace service retains the directory path.
+The launcher can use the native folder chooser or reopen a recent project. A selected folder enables workspace tools when it has `.math-workspace/config.json`; otherwise it opens in reading mode. Recent-project records stay in local user state and never write project sources or `.math-workspace/`; the browser submits only a recent-project index, while the local Math Workspace service retains the directory path.
 
 The command prints a URL bound only to `127.0.0.1`. Open it in Codex's local browser side panel or a normal browser. The Math Workspace provides:
 
@@ -345,9 +345,17 @@ On narrow screens, ordinary long formulas wrap at safe relation and operator bou
 
 For complex long display formulas, click the formula and use the Adapt formula icon in its popup to reflow it to the available width, or restore its original layout. Only this action loads the locally bundled MathJax renderer; formulas are not sent to an external service. Unsupported or failed adaptations retain the original formula. Display adjustments preserve the original LaTeX, formula numbering, source locations, copied text and conversation references. PDF output continues to use its paper layout.
 
-The project needs `.math-workspace/config.json`; run `prepare` once to create it. The Math Workspace does not require `workspace-index.json`.
+Workspace tools require `.math-workspace/config.json`; use `prepare` to integrate a project. Plain reading needs no configuration and never initializes a project. A pre-generated `workspace-index.json` is not required.
 
 The former VS Code preview is archived and unsupported. Project reading and interaction now use the local Math Workspace Reader.
+
+### Plain Reading Mode
+
+Explicitly open a local Markdown file with Math Workspace or `math-workspace open /path/to/notes.md`. Without project configuration, the header shows Reading mode. Original titles, numbering, references and Markdown semantics remain intact. Math formulas, contents, current-document text/formula search, copying, font size and appearance are available.
+
+Opening a file reads only that document. Browse folder lists one directory level on demand; clicking a Markdown file loads its source. Local images and document links stay within the selected folder; symlinks and path traversal cannot expose external files. Only open documents are watched. Lean, audits, Git diffs and publication jobs are not started.
+
+Project creation, definitions, symbols, reviews, document stages, milestones and publication controls are hidden, and the server rejects their operations. Reading creates no `.math-workspace/`, indexes or manuscript changes. A damaged configuration is shown explicitly; the user can choose Open in reading mode without changing that file. Explicit selection references remain available in native conversations.
 
 ### Exploratory Drafts and Document Stages
 
@@ -373,9 +381,9 @@ An exploratory draft is earlier than a formal document's Initial Draft stage: it
 
 `scan.exclude` keeps the directory out of the formal scan, while `documents.collections` makes its Markdown files visible in a collapsible Reader group. Drafts remain readable but do not produce formal hashes, definition or symbol indexes, dependency nodes, Lean alignment, or symbol-audit input; the corresponding tools are disabled on draft pages.
 
-Formal documents use separate lifecycle metadata. They start as Initial Draft and can be changed to Revising or Stable Draft. The navigation context menu updates one document or a multi-selection; the Reader continues to display the first selected document. A document can also record a free-form milestone such as `RC1` or `v1`; Math Workspace stores the content hash at that point and later marks the document as changed when the hash differs.
+Formal documents use separate lifecycle metadata. They start as Initial Draft and can be changed to Revising or Stable Draft. The navigation context menu updates one document or a multi-selection; the Reader continues to display the first selected document. Successful publication creates milestones automatically; there is no manual milestone-name or recording control. Existing manual records remain readable and comparable. The header shows the published version, such as `v1.0`, and appends `+` while the current manuscript differs. Confirming stability keeps the plus; restoring the published content or publishing a new version updates it. Volume groups show Published or Partly published from publication coverage across the full group, independently of navigation filtering. Version details retain complete tags, commits, DOI and frozen-build identities. Verified publication records can be recovered; an unverified Git tag remains a read-only comparison source.
 
-Explicitly choosing Stable Draft stores the current file's content hash as its stable baseline. Later content changes display Revising with a Changed since stable draft hint; restoring the confirmed bytes restores Stable Draft. This works independently of Git and the uncommitted changes switch. Committing revised content does not confirm stability; choose Stable Draft again to confirm it. Older records without a stable baseline retain their stage until explicitly reconfirmed. Passive reading neither adopts a baseline for old records nor rewrites stage metadata. Milestones have their own content baseline, so recording or clearing one does not change the stable baseline.
+Explicitly choosing Stable Draft stores the current file's content hash as its stable baseline. Later content changes display Revising with a Changed since stable draft hint; restoring the confirmed bytes restores Stable Draft. This works independently of Git and the uncommitted changes switch. Committing revised content does not confirm stability; choose Stable Draft again to confirm it. Older records without a stable baseline retain their stage until explicitly reconfirmed. Passive reading neither adopts a baseline for old records nor rewrites stage metadata. Published editions retain their own content baseline; recovering a publication record does not reconfirm the stable draft.
 
 The sidebar, page header and stage choices share the same document icons: a blank document for Initial Draft, a document with a pencil for Revising, and a document with a check for Stable Draft. The sidebar keeps a compact icon with a hover description. The header keeps the stage icon and name, with milestone and Changed information alongside it. Both the header stage panel and navigation context menu use the same icons beside their stage labels. On narrow screens, the title and stage move to a second row so the stage name and category controls remain visible.
 
@@ -409,9 +417,9 @@ codex plugin marketplace add /path/to/math-workspace
 codex plugin add math-workspace@personal
 ```
 
-The plugin calls `open` for the current project or a project-relative Markdown page. Reader selections can be added directly to the current conversation input; `lookup_formal_object`, `inspect_dependencies`, `lookup_knowledge`, `inspect_lean_alignment`, `read_symbol_audit`, and `verify` provide focused context on demand. The audit tool only reads results the user has already generated; it never starts model work. If no prepared project is available, `open` shows the local project launcher. MCP uses local standard input/output; its Reader binds only to `127.0.0.1`. Queries do not modify manuscript or Lean source. `read_lean_review_context` reads one object's current comparison material, while `submit_lean_review_candidates` saves only explicitly requested assistance candidates, never human verdicts. Reader saves independently check the current revisions.
+The plugin calls `open` for the current project or a project-relative Markdown page. Reader selections can be added directly to the current conversation input; `lookup_formal_object`, `inspect_dependencies`, `lookup_knowledge`, `inspect_lean_alignment`, `read_symbol_audit`, and `verify` provide focused context on demand. The audit tool only reads results the user has already generated; it never starts model work. Without a current local context, the entrypoint shows the local chooser. MCP uses local standard input/output; its Reader binds only to `127.0.0.1`. Queries do not modify manuscript or Lean source. `read_lean_review_context` reads one object's current comparison material, while `submit_lean_review_candidates` saves only explicitly requested assistance candidates, never human verdicts. Reader saves independently check the current revisions.
 
-When the host supplies exactly one current project containing `.math-workspace/config.json`, the sidebar and conversation entrypoints open it directly; otherwise they show the project chooser and recent projects. Each panel keeps its own project, page, and scroll position. Closing one panel stops only its Reader instance; another panel is unaffected. Both load the Reader directly in the plugin resource and access each view’s local API through MCP, retaining its source access and mutation checks. Local HTTP frames are not required.
+When the host supplies one current local project, the sidebar and conversation entrypoints open it directly: a valid configuration enables workspace tools, while an unconfigured folder uses reading mode. Without clear local context, they show the project chooser and recent projects. Each panel keeps its own project, page, and scroll position. Closing one panel stops only its Reader instance; another panel is unaffected. Both load the Reader directly in the plugin resource and access each view’s local API through MCP, retaining its source access and mutation checks. Local HTTP frames are not required.
 
 Content enters the conversation input only when the user clicks the quote button in a selection popover. Hosts without UI entrypoint support can still use `open` to launch the local Reader. After updating the plugin, start a new conversation to load its new tool metadata.
 
@@ -900,18 +908,22 @@ Optional configuration follows. Paths are relative to the project root and refer
 | Field | Purpose |
 | --- | --- |
 | `scope.books`, `scope.volumes`, `scope.paths` | Define the work's scope with book/volume identities from `inspect` or directory paths. Their union determines which pages remain omitted. When unspecified, use the selected chapters' books, or the project scope when those pages have no book. |
-| `cover.image`, `cover.showVersion` | Optional cover image and version display. |
+| `cover.image`, `cover.showVersion` | Cover image and version display. Images are centered and scaled proportionally; PNG, JPEG and PDF are supported. An omitted image inherits project `pdf.coverImage`; an explicit empty string selects a text-only cover. |
 | `matter.automatic`, `matter.exclude` | Choose repository sources and optionally exclude relative paths, including continued manuscripts. Manual front/back entries and declaration drafts are inactive in this mode; disabling it uses manual arrangement. |
 | `frontMatter`, `backMatter` | Manual front/back entries. Each entry can reference project Markdown through `file`. Its first H1 supplies the default heading; `title` can override it, and `includeInToc` controls the contents entry. Without `file`, the existing inline `content` remains available. Repository mode retains these entries without printing them. |
 | `toc.enabled`, `toc.depth`, `toc.title` | Contents switch, depth and heading. |
 | `continued.enabled`, `continued.file`, `continued.title`, `continued.text` | Manual declaration settings. `file` supplies both heading and content; inline `title` and `text` are dormant. Without a file, use inline content, then the default declaration. A referenced file is enabled when the switch is unspecified; otherwise the default is partial editions only. Explicitly enabled declarations also work with complete chapter selections. Repository mode includes continued manuscripts as back matter and retains `file`, `title`, and `text` only as a backup. Legacy `enabled: false` still disables continued manuscripts and default declarations. |
 | `pdf.engine`, `pdf.paper`, `pdf.margin`, `pdf.documentClass` | Local PDF engine and layout. |
 
+The cover uses only an explicitly selected or configured project file; it never discovers or adopts artwork automatically. The image is validated before building, bound to the plan by its digest, and included in the source package. In the Reader, clear the image field for a text-only cover, or choose **Use project cover** to restore inheritance.
+
 Existing inline front matter, back matter and declarations continue to work and are not automatically converted into manuscript files. Selecting a file retains any existing `content` or `text` as a fallback; it does not append that text to the file's content. Clear the file selection to return to inline or default text. This preserves existing plans while allowing normal reading and PDF publication to share one manuscript source. Referenced files must be project Markdown that is not excluded from scanning. Paths cannot traverse directories or follow symbolic links.
 
 Building requires local Pandoc and a LaTeX engine; the default is `xelatex`. Chinese publication profiles use `ctexart` when `pdf.documentClass` is not set, requiring CTeX. On macOS, an already installed, readable system Songti font is reused; other environments use TeX’s Fandol. The selected font and its file details are recorded with build tools; no fonts are installed or copied. Explicit document classes and English defaults retain their existing behavior. `inspect` reports whether the tools are available. If tools are missing, save and review the plan first, then build after installing them.
 
 Each build is retained under `.math-workspace/publications/builds/<id>/<build-id>/`, with `publication.pdf`, `compiled.md`, `manifest.json`, `citation.json`, `checksums.sha256` and the `build.json` record. The Reader can preview and download the PDF and retrieve its edition manifest and citation data. The manifest records included and omitted scope, source input digests, DOI state and artifact checksums. The build record also retains the PDF's SHA-256. During preview, check the cover, front matter, back matter, contents, numbering, images, references outside the edition and DOI against this build's actual files. A PDF's DOI source note does not report live registration status; check the provider's record. The manifest binds sources to artifacts. It does not certify a manuscript signature, mathematical correctness or Lean proof coverage. Academic source archiving remains the separate `archive` workflow.
+
+The Concept DOI identifies all versions of the same work and is retained for later editions; the version DOI identifies this edition's exact files. Zenodo registers both at the first publication, so a Concept DOI does not require a second edition. The tool accepts Concept DOI metadata from both the compatibility API and native parent records, rejects conflicting sources, and never derives a DOI from a record number. The PDF information page, public manifest, source-package identity and citation files preserve both identities; default citations continue to use the version DOI. Entering fields, reviewing a plan and building locally do not create, reserve, upload or register a DOI; those operations still require their corresponding explicit provider actions.
 
 #### Complete Publication Files and Public Repositories
 
@@ -939,6 +951,40 @@ Complete builds additionally produce `source.zip`, optional `lean.zip`, `verific
 The source package contains selected original manuscripts and resources, `compiled.md` with the reviewed numbering, `PUBLICATION.json` and rebuild scripts. Extract it into a separate directory. Deliberately install the recorded Math Workspace and Pandoc/TeX versions, then run `node build-pdf.mjs`. Lean packages contain the selected projects' sources, `lean-toolchain`, Lake configuration, locked manifests and workspace-local path dependencies. Remote dependencies must be pinned to exact Git commits; `.lake` caches are omitted. Move dependencies outside the workspace into an explicitly public dependency arrangement first. After deliberately installing the required toolchain, run `node rebuild-lean.mjs`. The script does not install toolchains; Lake may fetch remote dependencies at their locked revisions.
 
 The verification report separately records Lean anchors, saved build evidence matching current project inputs, and human correspondence reviews. Missing, stale and failed states remain explicit. File preparation does not run Lean or install dependencies. Existing project build evidence is not reported as a fresh rebuild of the distributed package or mathematical correctness of the whole book.
+
+#### Scoped Lean modules
+
+Keep `leanProjects` without `leanScopes` to retain whole-project packaging. A work whose parts share one project can specify exact module entries and approved workspace paths in its edition profile; the tool infers no volume names or project directory rules:
+
+```json
+"delivery": {
+  "leanProjects": ["formal"],
+  "leanScopes": {
+    "formal": {
+      "modules": ["Theory.PartOne.Main"],
+      "allowedPaths": ["formal/Theory/PartOne", "formal/Theory/Shared.lean"],
+      "externalModules": ["Mathlib"]
+    }
+  }
+}
+```
+
+Entries are exact module names, not globs. Approved paths are workspace files or directories, including required Lean sources in local path dependencies. Static imports determine the local module closure. The review lists actual files and build targets; an out-of-scope dependency or unresolved module blocks preparation rather than expanding scope or silently omitting it. The pinned toolchain supplies `Init`, `Lean`, `Std` and `Lake`. Other external module prefixes must be declared explicitly and backed by pinned Git dependencies; use an empty list when there are none.
+
+Scoped mode currently supports simple declarative `lakefile.toml` projects. It preserves package options, dependency declarations and locks while generating a `MathWorkspacePublication` target in the frozen copy for the included modules. Authoring files remain unchanged. Dynamic `lakefile.lean`, custom library source directories and library-specific build options are rejected explicitly rather than approximated. Whole-project mode retains the original configuration.
+
+#### Explicit distributed-package rebuild
+
+“Files & publication → Distributed package rebuild” requires explicit execution approval. It extracts the frozen `lean.zip` (or `source.zip`) into a fresh directory and runs Lake with that package's pinned toolchain and targets. It reuses no authoring `.lake` caches and installs no toolchain. A rebuild requiring Git dependencies is blocked by default; a separate approval permits fetching their exact locked commits. Cancellation, failure, timeout and interruption are retained. Reading status or preparing a plan never runs a build.
+
+```bash
+math-workspace publication validate-package book --build <build-id> --artifact lean.zip --manifest-sha256 <build.manifestSha256> --package-sha256 <package-SHA256>
+# Add --allow-dependencies only to approve locked dependency downloads; --timeout-ms bounds execution.
+```
+
+Separate receipts under `.math-workspace/publications/package-rebuilds/` bind the original package and manifest digests, toolchains, targets and dependency locks, retaining each result and its output. Frozen packages, `verification.json` and reviewed assets never change as a result of validation. Their creation-time `packageRebuild.state=unverified` remains distinct from later receipts. If a recorded process exits without a terminal acknowledgement, status projects that receipt as interrupted without silently rerunning it. Saved project builds, actual distributed-package builds and human correspondence reviews remain three separate forms of evidence, none of which automatically proves full formalization or mathematical correctness.
+
+`compiled.md` is the edition's compiled body with its retained numbering; downloading it alone does not include images or other resources. Use `source.zip` for the resource-bearing deliverable. Packaging and ordinary Markdown export share resource resolution and validation, collecting local resources actually referenced by selected manuscripts. Packaging validates local media references in original and compiled manuscripts. HTML image paths from subdirectory manuscripts are relocated like Markdown image paths. Declared interactive figures include both their self-contained HTML and static poster; compiled/PDF output keeps the static image. Only statically declared HTML resource references are inspected: project JavaScript is not executed and websites are not crawled. External HTML resource dependencies and unsupported `srcset` declarations fail explicitly.
 
 Repository targets support `github`, `gitlab` and generic `git` mirrors. Choose **Review repository changes**, check the URL, branch, tag and files, then explicitly confirm **Commit and publish to repository**. Commits are prepared in a disposable Git repository, preserve unrelated destination files and leave the writing checkout and index untouched. Each edition uses a new directory and tag. Pushes do not overwrite history; the branch and tag are updated together. GitHub/GitLab PDFs, packages and reports are release assets. Generic Git mirrors explicitly store these artifacts under the edition's `artifacts/` directory.
 
@@ -1043,6 +1089,12 @@ Export formal source while preserving the source file tree:
 math-workspace export-md-split path/to/book --out dist/public
 ```
 
+Both Markdown commands copy local images, media and attachments actually referenced by the selected manuscripts. They do not copy the repository tree or include omitted manuscripts through `.md` links. Merged exports place the project-relative resource tree beside the output Markdown; split exports preserve manuscript and resource paths together. Reference images, HTML `src`/`poster` attributes and static fallbacks share validation. Binary resource bytes are preserved. LaTeX `\input`, `\includegraphics` and bibliography paths retain their project-root interpretation; static dependencies are frozen recursively.
+
+Missing or empty resources, escaping paths, symlinks, private state/credential paths, automatic script attachments, portable path conflicts and remote media block export with a source file and line. Remote images are not downloaded and project scripts are not executed. SVG and declared interactive HTML must contain their statically declared dependencies; unsupported `srcset` and external dependencies fail explicitly. Code examples remain literal. Output references are checked before writing: failures emit no success receipt, leave no new incomplete Markdown and retain existing deliverables. A destination resource with different bytes is a conflict; use a fresh output directory.
+
+Multiline display math places `$$` on separate lines by inserting delimiter-adjacent line breaks while preserving LaTeX content. An unclosed delimiter fails export. Numbering, formal-reference display text and split-page links retain their existing contract; no reader-specific anchors or exercise navigation are generated. Use `--read-only` to avoid updating project indexes. Keep resource directories when moving the output.
+
 Export formal source directly to PDF with the local Pandoc/LaTeX engine:
 
 ```bash
@@ -1062,6 +1114,8 @@ layout options. Use it when a project needs this release flow:
 ```text
 export-md -> project postprocess -> render-pdf
 ```
+
+Top-level block quotations headed by `注（标题）：`, `Note (Title):` or `Remark (Title):` use full-width PDF note paragraphs at the body font size, with bold headings and modest vertical spacing. Notes may contain multiple paragraphs, displays and lists and can break across pages. Source and ordinary Markdown exports retain their `>` markers. Ordinary quotations, nested quotations and code examples keep their existing layout. Front-matter notes use the same PDF presentation.
 
 Default PDF behavior:
 
@@ -1236,7 +1290,7 @@ $$
 图 #tmp-network（算子网络的求值）：图注与正文仍用 Markdown 书写。
 ```
 
-普通 Markdown 阅读器显示图片；Math Workspace 在同一位置显示交互图，并提供“静态图”切换。加载失败时仍显示图片。`export-md`、`export-md-split` 和 PDF 导出使用静态图片；代码块内的示例不变。静态图片按现有图片路径规则导出，发布项目时仍需一同携带相应资源。
+普通 Markdown 阅读器显示图片；Math Workspace 在同一位置显示交互图，并提供“静态图”切换。加载失败时仍显示图片。`export-md`、`export-md-split` 和 PDF 导出使用静态图片；代码块内的示例不变。导出会收集实际引用的本地静态资源，按源目录结构复制并保留资源字节；普通导出不携带交互脚本。
 
 交互 HTML 必须自包含：样式、脚本以及需要的字体或图片均内联，不依赖外部网络、相邻脚本文件或阅读器的样式。它运行在隔离框架内，可以运行自身脚本，不能访问阅读器 DOM、工作区接口或外部网络。图的内容与排版由项目拥有，Math Workspace 只负责引用、隔离显示、尺寸同步和静态导出。
 
@@ -1413,13 +1467,13 @@ Math Workspace 是 `math-workspace` 引擎之上的本地工作区界面。日�
 math-workspace open /path/to/project
 ```
 
-也可以在项目内的任意子目录运行 `open`。不传项目路径且当前目录不在已初始化项目中时，会打开本机项目启动台。底层 `serve` 命令保留给需要明确控制启动行为的脚本：
+也可以在项目内的任意子目录运行 `open`，或直接打开一个 Markdown 文件。没有项目配置时进入阅读模式；不传路径时使用当前目录。底层 `serve` 命令保留给需要明确控制启动行为的脚本：
 
 ```bash
 math-workspace serve
 ```
 
-启动台可以从系统目录选择器选择项目，或重开最近项目。选择的目录必须已有 `.math-workspace/config.json`；最近记录只保存在本机用户状态目录，不写入项目源码或 `.math-workspace/`。网页只提交最近项目的索引，目录路径始终由本地 Math Workspace 服务处理。
+启动台可以从系统目录选择器选择项目，或重开最近项目。选择的目录有 `.math-workspace/config.json` 时启用工作区功能，没有配置时进入阅读模式；已配置项目的最近记录只保存在本机用户状态目录，不写入项目源码或 `.math-workspace/`。网页只提交最近项目的索引，目录路径始终由本地 Math Workspace 服务处理。
 
 命令会打印一个仅绑定 `127.0.0.1` 的本地 URL。可在 Codex 的本地浏览器侧栏或普通浏览器中打开。Math Workspace 提供：
 
@@ -1459,9 +1513,17 @@ math-workspace serve
 
 复杂长公式可以点击公式，再用弹窗中的“适应宽度”图标按当前可用宽度重新排版，或恢复原排版。这个动作才加载随本地插件提供的 MathJax 渲染器，不把公式发往外部服务；不适用或重排失败时保留原公式。显示调整不改原始 LaTeX、公式编号、源码定位、复制或会话引用内容；PDF 仍按纸张宽度排版。
 
-项目需要先有 `.math-workspace/config.json`；首次使用可运行 `prepare`。Math Workspace 不要求预先生成 `workspace-index.json`。
+工作区功能需要 `.math-workspace/config.json`；首次接入可运行 `prepare`，不要求预先生成 `workspace-index.json`。纯阅读无需配置，也不会自动运行初始化或准备命令。
 
 旧 VS Code 预览已归档；项目阅读与交互统一通过本地 Math Workspace 提供。
+
+### 纯阅读模式
+
+用户主动选择“在 Math Workspace 中打开”普通 Markdown，或运行 `math-workspace open /path/to/notes.md` 时，没有项目配置也可以阅读。页眉标明“阅读模式”；保留原稿标题、编号、引用与 Markdown 语义，支持 `$...$`、`$$...$$`、`\(...\)`、`\[...\]` 公式、目录、当前文档文字与公式搜索、复制、字号和外观。
+
+打开文件只读取当前文档，不扫描整个仓库；“浏览文件夹”按需列出当前层的子目录和 Markdown 文件，点击后才读取正文。本地图片和文档链接限于所选文件夹范围，不能通过符号链接或目录穿越读取外部文件。仅已打开文档监听内容更新，不启动 Lean、符号审核、Git diff 或发布任务。
+
+新建文稿、定义/符号、审核、稳定稿、里程碑与发布入口在阅读模式隐藏，后台也拒绝相关项目操作。不会创建 `.math-workspace/`、生成索引、自动编号或写回正文。已有配置损坏时明确显示错误，由用户选择“仅阅读”后再进入此模式；配置文件保持原样。原生会话里的主动选区引用仍可使用。
 
 ## 探索稿与文档阶段
 
@@ -1487,9 +1549,13 @@ math-workspace serve
 
 `scan.exclude` 让目录不进入正式扫描；`documents.collections` 让其中 Markdown 仍在 Reader 的可折叠探索稿区出现。探索稿只用于阅读，不生成 formal hash、定义或符号索引、依赖图、Lean 对齐或符号审计输入，因此相关工具在探索稿页默认禁用。
 
-正式文档使用独立的阶段元数据：默认“初稿”，可改为“修订中”或“稳定稿”。目录右键菜单支持单篇或多选批量修改；多选时 Reader 仍打开选中的第一篇。还可以为单篇文档记录 `RC1`、`v1` 等自由格式里程碑，Math Workspace 同时保存当时的内容 hash，并在后续内容变化时标记“有改动”。
+正式文档使用独立的阶段元数据：默认“初稿”，可改为“修订中”或“稳定稿”。目录右键菜单支持单篇或多选批量修改；多选时 Reader 仍打开选中的第一篇。里程碑由成功发布自动生成，不再提供手工填写版本名或记录里程碑的入口；旧手工记录与快照保留供查看和对比。页眉使用短版本，例如 `v1.0`；当前稿不同于最近发布版时显示 `v1.0+`，重新确认稳定也不消除“+”，恢复发布版内容或发布新版后才更新。
 
-每次明确选择“稳定稿”都会保存当前文件的内容 hash，作为稳定内容基准。后续内容不同于该基准时，阶段自动显示“修订中”，并提示“稳定稿后有改动”；恢复确认时的完整内容则回到“稳定稿”。这个判断独立于 Git 和未提交修改开关：提交修订内容不会自动确认稳定，需要再次明确选择“稳定稿”。原先未保存稳定内容基准的旧记录保持原阶段，需重新选择一次“稳定稿”启用此联动；Reader 不在后台替旧记录确认当前内容，也不会因读取或自动切换显示而重写阶段元数据。里程碑使用自己的内容基准，记录或清除里程碑不改变稳定内容基准。
+在文档阶段面板展开“里程碑与发布历史”，可查看历史正文，并在可拖动的浮动窗口中渲染公式、展开前后文或显示完整旧稿。Reader 按需查找本地 Git tag 和有发布凭证绑定的冻结版本；Git tag 标明“发布情况未核实”，不会仅凭版本名推断该章节已发布。有发布凭证绑定的版本可通过“恢复发布记录”补齐快照；未核实的 Git tag 仅供查看对比，不生成发布里程碑。版本详情保留完整 tag、提交、DOI 和冻结版本身份。旧版只有 hash 的记录会保留并明确提示缺少快照，不会拿当前稿冒充旧稿。
+
+发布记录与当前稿阶段独立。通过 Math Workspace 的发布用例成功发布后，实际纳入该版的章节会追加发布里程碑，关联冻结正文、PDF 和可用的 Lean／源码包。已发布版本的历史和产物保持原样，当前稿仍可继续修订；重新确认当前稿稳定后，若它仍不同于最近发布版，页眉仍显示版本加号。卷列表依据完整分组中的发布覆盖情况显示“已发布”或“部分已发布”，筛选章节不会改变覆盖判定；鼠标悬停可查看发布篇数及是否有更新。普通旧里程碑、Git tag 和真实发布凭证分别标识；恢复记录或确认稳定不执行远程发布。
+
+每次明确选择“稳定稿”都会保存当前文件的内容 hash，作为稳定内容基准。后续内容不同于该基准时，阶段自动显示“修订中”，并提示“稳定稿后有改动”；恢复确认时的完整内容则回到“稳定稿”。这个判断独立于 Git 和未提交修改开关：提交修订内容不会自动确认稳定，需要再次明确选择“稳定稿”。原先未保存稳定内容基准的旧记录显示“稳定基线待确认”，需重新选择一次“稳定稿”启用此联动；Reader 不在后台替旧记录确认当前内容，也不会因读取或自动切换显示而重写阶段元数据。发布版和稳定稿各自保留内容基准，恢复发布记录不改变稳定内容基准。
 
 侧栏、页眉及两处阶段菜单使用同一组文档图标：初稿为空白文档，修订中为文档加笔，稳定稿为文档加勾。页眉始终保留阶段图标与名称，里程碑和“有改动”作为补充；侧栏保持紧凑图标，可悬停查看完整状态。窄屏将标题与阶段放在工具栏的下一行，保留全部分类入口。
 
@@ -1525,9 +1591,9 @@ codex plugin marketplace add /path/to/math-workspace
 codex plugin add math-workspace@personal
 ```
 
-发布版本同样可以从安装包根目录添加 marketplace。插件调用 `open` 打开当前项目或某个项目相对 Markdown 页面；Reader 选取可直接引用到当前会话输入框；`lookup_formal_object`、`inspect_dependencies`、`lookup_knowledge`、`inspect_lean_alignment`、`read_symbol_audit` 与 `verify` 提供按需的窄范围上下文。符号审计接口只读取用户已经运行的缓存结果，不会静默调用模型；没有可用项目时会打开 Math Workspace 的本机项目启动台。
+发布版本同样可以从安装包根目录添加 marketplace。插件调用 `open` 打开当前项目或某个项目相对 Markdown 页面；Reader 选取可直接引用到当前会话输入框；`lookup_formal_object`、`inspect_dependencies`、`lookup_knowledge`、`inspect_lean_alignment`、`read_symbol_audit` 与 `verify` 提供按需的窄范围上下文。符号审计接口只读取用户已经运行的缓存结果，不会静默调用模型；没有明确的本地上下文时会打开 Math Workspace 的本机项目启动台。
 
-宿主提供唯一的当前项目且该项目已有 `.math-workspace/config.json` 时，侧边栏与会话入口会直接打开该项目；否则显示项目选择与最近项目。各个面板独立保存所选项目、页面和滚动位置，可展开阅读长公式。正文从当前源码读取；只有主动点击选取弹窗中的引用按钮，内容才进入当前会话输入框。
+宿主提供唯一的当前本地项目时，侧边栏与会话入口直接打开它；有效配置启用工作区功能，无配置则进入阅读模式。没有明确上下文时显示项目选择与最近项目。各个面板独立保存所选项目、页面和滚动位置，可展开阅读长公式。正文从当前源码读取；只有主动点击选取弹窗中的引用按钮，内容才进入当前会话输入框。
 
 插件页面直接加载 Reader，数据通过 MCP 访问各视图的本机 Reader API；保留现有的项目与操作校验，不要求宿主允许嵌入本机 HTTP 页面。关闭面板会释放对应 Reader，MCP 退出会关闭其全部视图。缺少 UI 扩展支持的客户端仍可调用 `open` 获取普通浏览器 URL。安装或更新插件后，新建会话以刷新入口。
 
@@ -2000,18 +2066,22 @@ math-workspace publication status book
 | 字段 | 用途 |
 | --- | --- |
 | `scope.books`、`scope.volumes`、`scope.paths` | 用 `inspect` 中的 book/volume 标识或目录路径明确作品范围，三者取并集，用于判断尚未收录的页面；不指定时采用所选章节所属 book，无归属 book 时采用项目范围。 |
-| `cover.image`、`cover.showVersion` | 可选封面图片及版本显示。 |
+| `cover.image`、`cover.showVersion` | 封面图片与版本显示。默认居中等比缩放；支持 PNG、JPEG、PDF。未设置图片时沿用项目 `pdf.coverImage`，显式空字符串表示使用文字封面。 |
 | `matter.automatic`、`matter.exclude` | 选择仓库来源，并可排除指定相对路径，包括“未完待续”。此模式不使用手动前后文条目或声明草稿；关闭后只使用手动编排。 |
 | `frontMatter`、`backMatter` | 手动模式的前后文数组，每项优先用 `file` 引用项目内 Markdown；默认沿用稿件首个一级标题，`title` 可覆盖该标题，`includeInToc` 控制目录项。无 `file` 时沿用旧的 `content` 手填入口；仓库模式中保留这些条目但不排版。 |
 | `toc.enabled`、`toc.depth`、`toc.title` | 目录开关、深度与标题。 |
 | `continued.enabled`、`continued.file`、`continued.title`、`continued.text` | 手动模式的声明设置：`file` 同时提供标题和正文，与手填 `title`、`text` 互斥；无文件时使用手填内容，再回退到默认声明。指定文件而未填写开关时启用，否则默认仅在部分发布时附上；显式启用也可用于完整版本。仓库模式的稿件按后文收录，`file`、`title`、`text` 只保留为备用；旧的 `enabled: false` 继续关闭“未完待续”稿件和默认声明。 |
 | `pdf.engine`、`pdf.paper`、`pdf.margin`、`pdf.documentClass` | 本地 PDF 引擎与版式。 |
 
+封面只使用明确选定的项目内图片，不会自动采用未选图片。封面图片会参与计划摘要、冻结和源码包校验；缺失、空文件、符号链接或越界路径会阻止构建。可以在出版窗口清空图片改用文字封面，或选择“沿用项目封面”恢复项目默认值。
+
 旧方案的手填前后文与声明仍可直接使用，不会自动转换成稿件文件。选择文件后，已有 `content` 或 `text` 会保留为备用，不会附加到文件内容；清空文件选择后恢复手填或默认文字。这样既能保留旧方案，也能让日常阅读与 PDF 只维护一份稿件。引用文件须是未被扫描排除的项目内 Markdown，路径不能穿越目录或跟随符号链接。
 
 构建依赖本机 Pandoc 与 LaTeX 引擎，默认使用 `xelatex`；中文出版方案未指定 `pdf.documentClass` 时使用 `ctexart`，需要本机 TeX 发行版提供 CTeX。macOS 已有可读取的系统宋体时复用该字体，否则使用 TeX 的 Fandol；所选字体及其文件信息记录在构建工具信息中，不安装或复制字体。显式文档类与英文默认保持原设置。`inspect` 显示工具是否可用。工具缺失时可先保存和审阅方案，安装完成后再生成 PDF。
 
 每次构建保存在 `.math-workspace/publications/builds/<id>/<build-id>/`，包含 `publication.pdf`、`compiled.md`、`manifest.json`、`citation.json`、`checksums.sha256` 和构建记录 `build.json`。Reader 可预览、下载 PDF，并取得本版清单和引用信息。清单记录收录与未收录范围、源输入摘要、DOI 状态和产物校验值；构建记录还保留 PDF 的 SHA-256。预览时核对封面、前后文、目录、编号、图片、范围外引用和 DOI，确认的是这份构建的实际文件。PDF 的 DOI 来源说明不是实时登记状态，请到对应平台记录核对。清单建立来源绑定，不是原稿签名、数学正确性或 Lean 证明覆盖的认证；学术留档仍使用独立的 `archive` 流程。
+
+Concept DOI（作品 DOI）标识同一作品的所有版本，后续版本沿用；版本 DOI 标识本版确切文件。Zenodo 首次正式发布即会登记这两类 DOI，不需要等到第二版才有 Concept DOI。工具同时接受兼容接口与原生父记录的 Concept DOI，发现来源冲突会停止，不按记录号推算 DOI。PDF 出版信息页、公开清单、源码包身份和引用文件分别保留两类身份；默认引用仍使用版本 DOI。填写字段、查看方案和本地构建不会创建、预留、上传或注册 DOI；这些操作仍须通过对应的明确发布动作执行。
 
 ### 完整发布文件与公开仓库
 
@@ -2039,6 +2109,40 @@ math-workspace publication status book
 源码包包含本版原稿与资源、保持已审阅编号的 `compiled.md`、`PUBLICATION.json` 和重建脚本。解压到独立目录，在明确安装记录的 Math Workspace、Pandoc/TeX 后运行 `node build-pdf.mjs`。Lean 包收录所选工程的 Lean 源码、`lean-toolchain`、Lake 配置、锁定 manifest 及工作区内的路径依赖。远端依赖必须锁定 Git 提交，不携带 `.lake` 缓存；工作区外的路径依赖需要先整理为可公开依赖。明确安装所需工具链后，可运行 `node rebuild-lean.mjs`；该脚本不安装工具链，Lake 可能按 manifest 获取锁定的远端依赖。
 
 验证报告分别记录 Lean 锚点覆盖、与当前项目输入匹配的既有构建证据和人工对应审阅。缺失、过期及未通过状态保留；生成文件不启动 Lean，不安装依赖，也不把已有构建证据表述为分发包已重新构建或整书数学正确。
+
+#### 按模块限定 Lean 公开范围
+
+保留 `leanProjects` 而不设置 `leanScopes` 时，仍打包整个工程。共用一个工程的多卷作品可在本版方案中配置模块入口与批准公开的工作区路径；通用工具不推断卷名或目录规则：
+
+```json
+"delivery": {
+  "leanProjects": ["formal"],
+  "leanScopes": {
+    "formal": {
+      "modules": ["Theory.PartOne.Main"],
+      "allowedPaths": ["formal/Theory/PartOne", "formal/Theory/Shared.lean"],
+      "externalModules": ["Mathlib"]
+    }
+  }
+}
+```
+
+`modules` 是确切入口名，不接受通配符。`allowedPaths` 是工作区内的文件或目录；本地路径依赖所需的 Lean 文件也须列入批准范围。工具沿静态 `import` 收集本地模块，列出实际文件及构建目标；越界依赖和未解析的模块会阻止准备，而不会扩大公开范围或静默遗漏。固定工具链的 `Init`、`Lean`、`Std`、`Lake` 无需声明；其他外部模块前缀须明确声明并有锁定的 Git 依赖，没有时使用空数组。
+
+裁剪模式目前支持简单的声明式 `lakefile.toml`：保留工程级选项、依赖和锁文件，在冻结副本生成仅构建所需模块的 `MathWorkspacePublication` 目标，不改写作者工程。动态 `lakefile.lean`、自定义库源码目录或库专属构建选项会明确拒绝；不把猜测的配置当作可构建包。整个工程模式保留原配置。
+
+#### 显式验证分发包复建
+
+“文件与发布 → 分发包复建验收”需要明确确认才执行。工具从已经冻结的 `lean.zip`（或 `source.zip`）解包到新目录，以该包记录的工具链和目标运行 Lake；不复用作者工程的 `.lake` 缓存，不安装工具链。默认在需要获取远端依赖时阻止执行；另行勾选才能按锁定提交下载 Git 依赖。可以取消，也会记录失败、超时和中断，读取状态或准备方案不会触发复建。
+
+```bash
+math-workspace publication validate-package book --build <build-id> --artifact lean.zip --manifest-sha256 <build.manifestSha256> --package-sha256 <该包的SHA256>
+# 明确允许锁定依赖下载时，添加 --allow-dependencies；可用 --timeout-ms 设置上限。
+```
+
+验收回执单独保存在 `.math-workspace/publications/package-rebuilds/`，绑定原包摘要、清单摘要、工具链、目标与锁文件，保留每次结果和输出。冻结包、`verification.json` 和已审阅产物不会因验收而改变；其创建时的 `packageRebuild.state=unverified` 与后来的独立回执分别展示。进程意外退出且未留下终态时，状态读取将原运行回执投影为“已中断”，不会悄悄重跑。既有工程构建、实际分发包复建、人工对应审阅仍是三种证据，不自动证明完整形式化或数学正确。
+
+`compiled.md` 只是保持本版编号的正文编译稿，单独下载不包含图片等资源；带资源的交付应使用 `source.zip`。打包与普通 Markdown 导出共用资源解析和校验，按所选稿件的实际引用收集本地资源。打包会检查原稿与编译稿的本地媒体引用；子目录原稿的 HTML 图片路径与 Markdown 图片一样重定位。已声明的交互图同时包含自包含 HTML 与静态图，编译稿/PDF 继续使用静态图。只检查 HTML 中可静态识别的资源声明，不执行项目 JavaScript 或递归抓取网站；外部 HTML 资源依赖及不支持的 `srcset` 会明确报错。
 
 仓库目标支持 `github`、`gitlab` 与普通 `git` 镜像。先“查看仓库同步差异”，核对 URL、分支、标签和文件，再明确确认“提交并发布到仓库”。操作在独立临时 Git 仓库中准备提交，保留目标中其他文件，不修改写作仓库的工作区或索引；每版使用新目录和新标签。推送不覆盖历史，分支与标签一起提交。GitHub/GitLab 的 PDF、源码包与报告放入 Release 附件；普通 Git 镜像将这些文件明确放在本版的 `artifacts/` 中。
 
@@ -2143,6 +2247,12 @@ math-workspace export-md path/to/book --out dist/book.md
 math-workspace export-md-split path/to/book --out dist/public
 ```
 
+两种 Markdown 导出都会复制所选稿件实际引用的本地图片、媒体及附件，不会复制整棵仓库或因 `.md` 链接加入未选稿件。合并导出的资源位于输出 Markdown 旁，沿用项目内相对目录；拆分导出同时保留稿件和资源目录。引用式图片、HTML 的 `src`/`poster` 和静态回退图共用校验；图片等二进制资源保留原字节。LaTeX 的 `\input`、`\includegraphics` 与文献文件继续按项目根目录解析，静态依赖递归冻结。
+
+缺失或空资源、越界路径、符号链接、私有状态/凭据路径、自动脚本附件、大小写/文件目录冲突和远程媒体会阻止导出，错误给出源文件和行号。不下载远程图片，不执行项目脚本；自包含 SVG 或已声明交互 HTML 的静态资源声明会被检查，不支持 `srcset` 或外部依赖。代码块和代码行内示例保持字面文本。出包前再次核对成品引用；失败不打印成功回执，不写出新的不完整 Markdown，已有成品保留。目标已有同名但字节不同的资源时拒绝覆盖，请使用新输出目录。
+
+多行展示公式的 `$$` 会移到独立行，只增加分隔符旁的换行，保留 LaTeX 内容；未闭合的分隔符会报错。正文编号、正式引用的显示文字和拆分稿的页面链接沿用原有契约，不生成阅读器专用锚点或习题导航。加 `--read-only` 可避免更新项目索引；复制整组输出时应保留资源目录。
+
 使用本机 Pandoc/LaTeX 引擎从 formal 源直接导出 PDF：
 
 ```bash
@@ -2162,6 +2272,8 @@ math-workspace render-pdf dist/book.md --out dist/book.pdf
 ```text
 export-md -> project postprocess -> render-pdf
 ```
+
+以 `注（标题）：`、`Note (Title):` 或 `Remark (Title):` 开头的顶层引用块，在 PDF 中采用与正文同宽、同字号的注释段落，标题加粗，并以适度留白区分。注可包含多段、公式与列表，并可正常跨页。原稿及普通 Markdown 导出的 `>` 标记保留，普通引文、嵌套引用和代码示例保持原样；书前说明中的注使用同一 PDF 样式。
 
 默认 PDF 行为：
 

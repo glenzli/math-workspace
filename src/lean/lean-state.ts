@@ -215,7 +215,8 @@ export async function applyLeanWorkspaceStatus(workspaceRoot: string, index: Lea
                     ? 'passed'
                     : 'unverified';
         const comparison = dependencies?.comparisons?.[id];
-        const dependencyState: LeanDependencyState = !dependencies
+        const queryFailed = dependencies?.diagnostics?.some(diagnostic => projects.includes(diagnostic.projectKey));
+        const dependencyState: LeanDependencyState = !dependencies || queryFailed
             ? 'unavailable'
             : !dependenciesCurrent
                 ? 'stale'

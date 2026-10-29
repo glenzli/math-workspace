@@ -1,9 +1,12 @@
 import { testReaderApps } from './reader-app.test.mjs';
 import { testReaderProjects } from './reader-projects.test.mjs';
 import { testReaderStartup } from './reader-startup.test.mjs';
+import { testReaderPlainMode } from './reader-plain-mode.test.mjs';
 import { testSymbolAuditNotation } from './symbol-audit.test.mjs';
 import { testReaderUncommitted } from './reader-uncommitted.test.mjs';
 import { testReaderDocumentState } from './reader-document-state.test.mjs';
+import { testReaderDocumentHistory } from './reader-document-history.test.mjs';
+import { testReaderPublicationStatus } from './reader-publication-status.test.mjs';
 import { testReaderSearch } from './reader-search.test.mjs';
 import { testReaderChangeNavigation } from './reader-change-navigation.test.mjs';
 import { testReaderDefinitions } from './reader-definitions.test.mjs';
@@ -24,6 +27,8 @@ import { testReaderLeanAudit } from './reader-lean-audit.test.mjs';
 import { testReaderLeanSource } from './reader-lean-source.test.mjs';
 import { testReaderLeanMetadata } from './reader-lean-metadata.test.mjs';
 import { testLeanFlowPerformance } from './lean-flow-performance.test.mjs';
+import { testLeanReadCache } from './lean-read-cache.test.mjs';
+import { testLeanDependencies } from './lean-dependencies.test.mjs';
 import { testLeanAssistance, testReaderLeanAssistance } from './lean-assistance.test.mjs';
 import { testInteractiveFigures } from './interactive-figures.test.mjs';
 import assert from 'node:assert/strict';
@@ -36,6 +41,11 @@ import { testArchives, testArchiveReaderApi } from './archives.test.mjs';
 import { testReaderArchiveVolumes } from './reader-archive-volume.test.mjs';
 import { testArchiveVolumes } from './archive-volumes.test.mjs';
 import { testPublications } from './publications.test.mjs';
+import { testPublicationCoverDoi } from './publication-cover-doi.test.mjs';
+import { testPdfNotes } from './pdf-notes.test.mjs';
+import { testExportResources } from './export-resources.test.mjs';
+import { testPublicationScope } from './publication-scope.test.mjs';
+import { testPublicationRebuild } from './publication-rebuild.test.mjs';
 import { testPublicationBundle } from './publication-bundle.test.mjs';
 import { testPublicationRepository } from './publication-repository.test.mjs';
 import { testPublicationVerification } from './publication-verification.test.mjs';
@@ -1756,6 +1766,18 @@ async function testLeanBuildAndDependencyComparison() {
     assert.equal(movedIndex.anchors['h-2222222222222222'].status.contract, 'markdown-drifted');
     assert.equal(movedIndex.anchors['h-2222222222222222'].status.build, 'passed');
 
+    const config = JSON.parse(await read(root, '.math-workspace/config.json'));
+    config.lean.projects[0].module = 'MissingDependencyModule';
+    await fs.writeFile(path.join(root, '.math-workspace/config.json'), JSON.stringify(config));
+    const failedQuery = runCli(root, ['lean', 'dependencies']);
+    assert.notEqual(failedQuery.status, 0);
+    assert.match(combinedOutput(failedQuery), /ERROR lean dependencies/);
+    assert.doesNotMatch(combinedOutput(failedQuery), /OK lean dependencies/);
+    assert.match(combinedOutput(failedQuery), /Lean dependency query \(fixture\)/);
+    const failedIndex = JSON.parse(await read(root, '.math-workspace/lean-index.json'));
+    assert.equal(failedIndex.anchors['h-1111111111111111'].status.dependencies, 'unavailable');
+    assert.equal(failedIndex.anchors['h-2222222222222222'].status.dependencies, 'unavailable');
+
 }
 
 async function testReaderServer() {
@@ -2614,6 +2636,8 @@ async function testPageHeadingFormatting() {
 
 async function testExportMarkdownCompilesFormalSyntax() {
     const root = await makeWorkspace('export-md');
+    await fs.mkdir(path.join(root, 'book1/figures'), { recursive: true });
+    await fs.writeFile(path.join(root, 'book1/figures/main.png'), Buffer.from('STATIC EXPORT FIXTURE'));
     await fs.writeFile(path.join(root, 'book1', '01-a.md'), [
         '# #h-aaaaaaaaaaaaaaaa Chapter One',
         '',
@@ -2666,6 +2690,8 @@ async function testExportMarkdownCompilesFormalSyntax() {
 
 async function testExportMarkdownSplitCompilesFiles() {
     const root = await makeWorkspace('export-md-split');
+    await fs.mkdir(path.join(root, 'book1/figures'), { recursive: true });
+    await fs.writeFile(path.join(root, 'book1/figures/main.png'), Buffer.from('STATIC EXPORT FIXTURE'));
     await fs.writeFile(path.join(root, 'book1', '01-a.md'), [
         '# #h-aaaaaaaaaaaaaaaa Chapter One',
         '',
@@ -2801,6 +2827,7 @@ async function testRenderPdfUsesPandocRenderer() {
     assert.deepEqual(JSON.parse(await fs.readFile(logPath, 'utf8')), [
         'compiled.md',
         '--from', 'markdown-implicit_figures',
+        '--resource-path', [await fs.realpath(root), await fs.realpath(root)].join(path.delimiter),
         '-o',
         'dist/book.pdf',
         '--pdf-engine',
@@ -2901,6 +2928,8 @@ async function testRenderPdfMetadataPage() {
         'abc123',
         '--doi',
         '10.1234/formal',
+        '--work-doi',
+        '10.1234/work',
         '--front-matter',
         'ai-en.md',
         '--front-matter-title',
@@ -2936,6 +2965,7 @@ async function testRenderPdfMetadataPage() {
     assert.match(metadataInput, /\\item\[发布标签\] v0\.1\.0/);
     assert.match(metadataInput, /\\item\[提交版本\] abc123/);
     assert.match(metadataInput, /\\item\[本版 DOI\] 10\.1234\/formal/);
+    assert.match(metadataInput, /\\item\[作品 DOI（Concept DOI，所有版本）\] 10\.1234\/work/);
     assert.match(metadataInput, /\\item\[推荐引用\] Zhe Li \.\.\. licensed under CC BY 4\.0\./);
     assert.match(metadataInput, /\\end\{description\}\n\\clearpage/);
     assert.ok(metadataInput.indexOf('\\section*{出版信息}') < metadataInput.indexOf('\\section*{AI 辅助声明}'));
@@ -2965,7 +2995,7 @@ async function testRenderPdfMetadataPage() {
     const englishMetadata = await fs.readFile(includeBeforeLogPath, 'utf8');
     assert.match(englishMetadata, /\\section\*\{Publication Metadata\}/);
     assert.match(englishMetadata, /\\item\[Author\] Zhe Li/);
-    assert.match(englishMetadata, /\\item\[Work DOI\] 10\.1234\/work/);
+    assert.match(englishMetadata, /\\item\[Work DOI \(Concept DOI, all versions\)\] 10\.1234\/work/);
     assert.match(englishMetadata, /\\item\[DOI provenance\] Author supplied; status follows/);
     const config = JSON.parse(await read(root, '.math-workspace/config.json'));
     config.metadata = { title: 'Common title', language: 'en-US', authors: [{ name: 'First Author', orcid: '0000-0002-1825-0097', affiliation: 'First Institute' }, { name: 'Second Author', affiliation: 'Second Institute' }], website: 'https://example.org/work', repository: 'https://github.com/example/work', description: 'A common abstract.', keywords: ['measure theory', 'examples'], preferredCitation: 'First Author and Second Author. Common title.' };
@@ -3023,6 +3053,8 @@ async function testAuditReport() {
 }
 
 const tests = [
+    ['validated read cache identities and bounded residency', testLeanReadCache],
+    ['large Lean dependency probes and complete failure-aware graphs', testLeanDependencies],
     ['Symbol audit notation reuse, evidence and scoped distinctions', testSymbolAuditNotation],
     ['Lean review evidence, persistence and freshness', testLeanReviewBackend],
     ['Lean human review Reader', testReaderLeanReview],
@@ -3039,7 +3071,10 @@ const tests = [
     ['Reader category menus and keyboard navigation', testReaderToolbarMenu],
     ['Reader opt-in uncommitted manuscript markers', testReaderUncommitted],
     ['Reader foreground prose and deferred page analysis', testReaderStartup],
+    ['Plain Markdown Reader and workspace capability boundaries', testReaderPlainMode],
     ['Reader stable content baseline and automatic revision stage', testReaderDocumentState],
+    ['Reader milestone snapshots, publication history and tag recovery', testReaderDocumentHistory],
+    ['Reader published version labels and volume publication coverage', testReaderPublicationStatus],
     ['Reader full-text and approximate formula search', testReaderSearch],
     ['Reader floating change navigation and previous content preview', testReaderChangeNavigation],
     ['Reader automatic and manual UI preferences', testReaderPreferences],
@@ -3054,9 +3089,12 @@ const tests = [
     ['volume signatures, total binding and recoverable history', testArchiveVolumes],
     ['academic archive Reader API', testArchiveReaderApi],
     ['volume and total signing Reader workflow', testReaderArchiveVolumes],
+    ['publication cover inheritance and cross-version Concept DOI', testPublicationCoverDoi],
     ['selected-chapter PDF publication and DOI lifecycle', testPublications],
     ['complete publication artifact scope and Lean packages', testPublicationBundle],
     ['publication repository delivery and hosted release recovery', testPublicationRepository],
+    ['publication scoped Lean modules and complete local media', testPublicationScope],
+    ['publication frozen package actual Lean rebuild and receipts', testPublicationRebuild],
     ['published Zenodo record, PDF bytes and DOI verification', testPublicationVerification],
     ['Reader publication workflow and project boundaries', testReaderPublication],
     ['publication PDF runtime packaging and bound transport', testPublicationPdfRuntime],
@@ -3107,8 +3145,10 @@ const tests = [
     ['Reader recent-project history removal', testReaderProjects],
     ['Codex file handler', testCodexFileHandler],
     ['page heading formatting', testPageHeadingFormatting],
+    ['referenced resource exports, math fidelity and failure atomicity', testExportResources],
     ['export-md compiles formal syntax', testExportMarkdownCompilesFormalSyntax],
     ['export-md-split compiles files', testExportMarkdownSplitCompilesFiles],
+    ['PDF note body typography and semantic quote boundaries', testPdfNotes],
     ['render-pdf uses pandoc renderer', testRenderPdfUsesPandocRenderer],
     ['render-pdf metadata page', testRenderPdfMetadataPage],
     ['audit report', testAuditReport]

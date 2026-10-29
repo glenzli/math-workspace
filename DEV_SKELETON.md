@@ -8,7 +8,7 @@
 
 ## Non-Goals
 
-- General-purpose Markdown rendering outside the formal-writing workflow.
+- Automatically taking over Markdown previews without an explicit Math Workspace open action.
 - Cloud services, remote indexing, telemetry, or hidden state.
 - A theorem prover or mathematical correctness checker.
 - A persistent AI implementation KB, source index, or call-graph mirror.
@@ -17,7 +17,7 @@
 ## Source Of Truth
 
 - `packages/core/src/**`: shared formal scanner, numbering, references, lookup, dependency analysis, conservative project-knowledge discovery, and pure common bibliographic metadata normalization.
-- `src/cli/**`, `src/reader/**`: primary CLI and localhost Reader implementation.
+- `src/cli/**`, `src/reader/**`: primary CLI and localhost Reader implementation. Explicit opens use a lightweight plain-document source without project configuration, or the formal workspace source when configuration is present.
 - `src/manuscript/**`: shared read-only page-creation plans and explicit no-overwrite manuscript creation; the CLI performs source writes, while Reader prepares the native-conversation handoff.
 - `src/archive/**`: project-owned academic evidence, immutable snapshots, Sigstore verification, format conversion, and archive publication; Reader and MCP projections use this owner.
 - `src/publication/**`: project publication metadata, edition overrides, frozen PDF/public-source/Lean packages, reviewed repository and hosted-release delivery, and manual or Zenodo DOI/version lifecycle. Public files are an explicit subset of private build inputs; each target owns its recovery and verification receipt. Source-archive signatures remain independent.
@@ -42,8 +42,8 @@
 - Formal IDs are stable implementation data; reader-facing numbers are rendered or exported from metadata.
 - Definitions and symbols are lookup aids, not theorem-numbering objects.
 - Project knowledge analysis may derive context from deliberately named concept/glossary, notation, and summary pages, but must not infer terms or symbol meanings from ordinary prose or rewrite source content.
-- The local Reader is opt-in for workspaces with `.math-workspace/config.json`, binds only to loopback, and is source read-only; it may write explicitly requested publication metadata limited to the project config metadata field, edition profiles, document lifecycle metadata, academic archive records, and per-object Lean review/evidence/audit artifacts only after a deliberate local user action. Lean review saves check record revision and displayed evidence; positional audit decisions also retain exact source identities and explicit stale/recheck history. Passive reads never build or infer semantic equivalence; live Lean semantics remain independent of saved proof evidence and human verdicts. Academic archive actions must preserve source files and retain original signed bytes; signature, source completeness, source drift, and proof status are separate facts. Ordinary Markdown preview should stay ordinary elsewhere.
-- Codex Desktop integration is user-installed and may change only its clearly delimited block in the user configuration. File-location handoff must remain local, token-protected, and limited to prepared Markdown projects.
+- The local Reader is explicitly opened, binds only to loopback, and is source read-only. Without `.math-workspace/config.json`, reading mode loads chosen Markdown and local resources without project scans, metadata writes or project operations; configuration errors require a visible choice before reading-only fallback. Configured workspaces retain formal capabilities; it may write explicitly requested publication metadata limited to the project config metadata field, edition profiles, document lifecycle metadata, academic archive records, and per-object Lean review/evidence/audit artifacts only after a deliberate local user action. Lean review saves check record revision and displayed evidence; positional audit decisions also retain exact source identities and explicit stale/recheck history. Passive reads never build or infer semantic equivalence; live Lean semantics remain independent of saved proof evidence and human verdicts. Academic archive actions must preserve source files and retain original signed bytes; signature, source completeness, source drift, and proof status are separate facts. Ordinary Markdown preview should stay ordinary elsewhere.
+- Codex Desktop integration is user-installed and may change only its clearly delimited block in the user configuration. File-location handoff must remain local, token-protected, and limited to the explicitly selected local Markdown file/folder or prepared project.
 - Release bundles ship runtime artifacts, a self-contained Codex plugin, public docs, generated AI artifacts under `skills/`, and VASMC catalog exports for lockable reuse. npm packages ship the CLI/Reader runtime, public docs, generated AI artifacts, and catalog exports; the public plugin is distributed as a copied marketplace snapshot.
 - Built Reader and CLI runtimes should remain dependency-free after bundling.
 - Publication reads and builds never reserve, upload, or publish remotely. Explicit provider actions bind the project, work/version, and reviewed artifact; published editions remain immutable and credentials stay in the server process.

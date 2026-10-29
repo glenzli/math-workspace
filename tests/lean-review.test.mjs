@@ -52,14 +52,66 @@ function saveBody(response, overrides = {}) {
         ], ...overrides };
 }
 
+async function testInputSymlinks(temporary, inputFingerprint) {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(temporary, 'input-links-')));
+    const project = { key: 'fixture', root: 'lean', sourceRoots: ['.'], target: 'Fixture', module: 'Fixture' };
+    const dependency = path.join(root, 'lean/.lake/packages/fixture');
+    await fs.mkdir(dependency, { recursive: true });
+    await fs.writeFile(path.join(root, 'lean/lean-toolchain'), toolchain + '\n');
+    await fs.writeFile(path.join(root, 'lean/lake-manifest.json'), JSON.stringify({ packages: [
+        { type: 'git', name: 'fixture', rev: 'fixture' }
+    ] }));
+    await fs.writeFile(path.join(dependency, 'Fixture.lean'), 'def fixture := 1\n');
+    await fs.writeFile(path.join(dependency, 'lean'), '#!/usr/bin/env python3\n');
+    const initial = await inputFingerprint(root, project);
+    assert.equal(initial.diagnostic, undefined);
+    const script = path.join(dependency, 'lean.py');
+    await fs.symlink('lean', script);
+    const linked = await inputFingerprint(root, project);
+    assert.equal(linked.diagnostic, undefined, 'An internal ancillary script link must not block evidence.');
+    assert.equal(linked.fingerprint, initial.fingerprint, 'Ancillary files are outside the existing input set.');
+    await fs.writeFile(path.join(dependency, 'Fixture.lean'), 'def fixture := 2\n');
+    assert.notEqual((await inputFingerprint(root, project)).fingerprint, linked.fingerprint,
+        'Dependency source changes must still invalidate evidence.');
+    await fs.unlink(script);
+
+    await fs.mkdir(path.join(dependency, 'nested'));
+    await fs.writeFile(path.join(dependency, 'nested/Hidden.lean'), 'def hidden := 1\n');
+    const rejected = [
+        ['source.lean', 'Fixture.lean', /symlink is not supported/],
+        ['source.lean', 'lean', /symlink is not supported/],
+        ['lakefile.toml', 'lean', /symlink is not supported/],
+        ['lake-manifest.json', 'lean', /symlink is not supported/],
+        ['lean-toolchain', 'lean', /symlink is not supported/],
+        ['directory.py', 'nested', /symlink is not supported/],
+        ['outside.py', temporary, /escapes the project/],
+        ['broken.py', 'missing', /ENOENT/],
+        ['cycle.py', 'cycle.py', /ELOOP/]
+    ];
+    for (const [name, target, expected] of rejected) {
+        const link = path.join(dependency, name);
+        await fs.symlink(target, link);
+        try {
+            assert.match((await inputFingerprint(root, project)).diagnostic || '', expected, name);
+        } finally { await fs.unlink(link); }
+    }
+    // Project sources throw directly; manifest dependency failures become diagnostics.
+    const sourceLink = path.join(root, 'lean/Linked.lean');
+    await fs.symlink('.lake/packages/fixture/Fixture.lean', sourceLink);
+    await assert.rejects(inputFingerprint(root, project), /symlink is not supported/);
+    await fs.unlink(sourceLink);
+}
+
 export async function testLeanReviewBackend() {
     const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'math-workspace-lean-review-'));
     let service, server;
     try {
-        await build({ entryPoints: [path.join(repoRoot, 'src/lean/lean-review-service.ts'), path.join(repoRoot, 'src/reader/server.ts')],
+        await build({ entryPoints: [path.join(repoRoot, 'src/lean/lean-review-service.ts'), path.join(repoRoot, 'src/lean/lean-evidence.ts'), path.join(repoRoot, 'src/reader/server.ts')],
             bundle: true, platform: 'node', format: 'cjs', outdir: path.join(temporary, 'bundle'),
             outExtension: { '.js': '.cjs' }, tsconfig: path.join(repoRoot, 'tsconfig.cli.json'), logLevel: 'silent' });
         const { LeanReviewService } = require(path.join(temporary, 'bundle/lean/lean-review-service.cjs'));
+        const { inputFingerprint } = require(path.join(temporary, 'bundle/lean/lean-evidence.cjs'));
+        await testInputSymlinks(temporary, inputFingerprint);
         const { startReaderServer } = require(path.join(temporary, 'bundle/reader/server.cjs'));
         const installed = await fs.access(lake).then(() => true, () => false);
         const root = await createLeanReviewFixture(path.join(temporary, 'project'), { buildLean: installed });
@@ -108,6 +160,12 @@ export async function testLeanReviewBackend() {
         assert.equal(current.evidence.projects[0].build.state, 'passed');
         assert.match(current.evidence.projects[0].build.command.join(' '), /--offline --no-cache --rehash build/);
         assert.equal(current.review.freshness, 'unreviewed', 'Successful kernel evidence must never create a human verdict.');
+
+        const sameBuild = await service.action(root, { action: 'refresh', id: A });
+        assert.equal((await waitJob(service, root, sameBuild.value.job)).status, 'completed');
+        const reused = await service.get(root, A);
+        assert.equal(reused.evidence.projects[0].build.reused, true, 'Unchanged inputs and compiled outputs reuse the successful project build.');
+        assert.equal(reused.evidence.fingerprint, current.evidence.fingerprint);
 
         await service.action(root, saveBody(current));
         const saved = await service.get(root, A);

@@ -3,10 +3,15 @@ import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 
 import type { LeanIndex, LeanProjectConfig } from './lean-index';
+import { completeDependencyRecords, dependencyQueryKey, readDependencyQueryCache, writeDependencyQueryCache } from './lean-dependency-cache';
 
 const { spawnSync } = require('node:child_process');
 const RECORD_PREFIX = 'MW_LEAN_DEPENDENCY\t';
 const NAME_SEPARATOR = '\u001f';
+const MAX_QUERY_NAMES = 100_000;
+const MAX_PROBE_BYTES = 8 * 1024 * 1024;
+const MAX_QUERY_OUTPUT_BYTES = 32 * 1024 * 1024;
+const QUERY_TIMEOUT_MS = 120_000;
 
 export type LeanDependencyWhere = 'type' | 'proof';
 export type LeanDependencyState = 'matched' | 'markdown-gap' | 'supplemental' | 'unavailable' | 'stale';
@@ -114,32 +119,40 @@ function leanModule(project: LeanProjectConfig): string | undefined {
     return typeof value === 'string' && /^[A-Za-z_][A-Za-z0-9_'.]*$/.test(value) ? value : undefined;
 }
 
+function queryInputDiagnostic(names: string[]): string | undefined {
+    if (names.length > MAX_QUERY_NAMES) return `Lean dependency query exceeds the ${MAX_QUERY_NAMES} declaration limit; no declarations were queried.`;
+    if (names.some(name => !/^[A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*$/.test(name))) return 'Lean dependency query contains an unsupported declaration name; no declarations were queried.';
+    if (names.reduce((bytes, name) => bytes + Buffer.byteLength(name) + 2, 0) > MAX_PROBE_BYTES) return `Lean dependency probe exceeds the ${MAX_PROBE_BYTES} byte input limit; no declarations were queried.`;
+}
+
 function generatedDependencyProbe(module: string, names: string[]): string {
-    const requested = names.map(name => `  \`${name},`).join('\n');
+    // A quoted-name array expands into deeply nested syntax before Lean can evaluate it.
+    // Decode one string at runtime instead; its syntax depth is independent of the name count.
+    const requested = JSON.stringify(names.join('\n'));
     return `import Lean
 import ${module}
 
 open Lean Elab Command
 
-def math_workspace_requested_names : Array Lean.Name := #[
-${requested}
-]
+def math_workspace_requested_names : Array Lean.Name :=
+  (${requested}).splitOn "\\n" |>.toArray.map String.toName
 
 def math_workspace_names_text (names : Array Lean.Name) : String :=
   String.intercalate "${NAME_SEPARATOR}" (names.toList.map Lean.Name.toString)
 
 elab "math_workspace_emit_dependencies" : command => do
   let env ← getEnv
+  let requestedSet := Std.HashSet.ofArray math_workspace_requested_names
   for source in math_workspace_requested_names do
     match env.find? source with
     | none =>
-      logWarning m!"Math Workspace dependency query could not resolve {source}"
+      logError m!"Math Workspace dependency query could not resolve {source}"
     | some info =>
       let type_dependencies := (info.type.getUsedConstants).filter fun name =>
-        name != source && math_workspace_requested_names.contains name
+        name != source && requestedSet.contains name
       let proof_dependencies : Array Lean.Name := match info.value? true with
         | some value => (value.getUsedConstants).filter fun name =>
-          name != source && math_workspace_requested_names.contains name
+          name != source && requestedSet.contains name
         | none => #[]
       logInfo m!"${RECORD_PREFIX}{source}\\ttype\\t{math_workspace_names_text type_dependencies}"
       logInfo m!"${RECORD_PREFIX}{source}\\tproof\\t{math_workspace_names_text proof_dependencies}"
@@ -148,41 +161,61 @@ math_workspace_emit_dependencies
 `;
 }
 
-function queryProjectDependencies(workspaceRoot: string, project: LeanProjectConfig, names: string[]): {
+function queryProjectDependencies(workspaceRoot: string, project: LeanProjectConfig, names: string[], outputRoot = workspaceRoot): {
     records: Array<{ source: string; where: LeanDependencyWhere; targets: string[] }>;
     diagnostic?: string;
 } {
     const module = leanModule(project);
     if (!module) return { records: [], diagnostic: `Lean project ${project.key} needs a valid module or target name to inspect declaration dependencies.` };
     if (names.length === 0) return { records: [] };
+    const diagnostic = queryInputDiagnostic(names); if (diagnostic) return { records: [], diagnostic };
     const token = crypto.randomBytes(8).toString('hex');
-    const probePath = path.join(workspaceRoot, '.math-workspace', `lean-dependencies-${token}.lean`);
+    const probePath = path.join(outputRoot, '.math-workspace', `lean-dependencies-${token}.lean`);
     const projectRoot = path.resolve(workspaceRoot, project.root);
     const source = generatedDependencyProbe(module, names);
-    const parse = (output: string) => output.split(/\r?\n/)
-        .filter(line => line.includes(RECORD_PREFIX))
-        .map(line => line.slice(line.indexOf(RECORD_PREFIX) + RECORD_PREFIX.length).split('\t'))
-        .filter((parts): parts is [string, LeanDependencyWhere, string] => (
-            parts.length >= 3 && (parts[1] === 'type' || parts[1] === 'proof')
-        ))
-        .map(([sourceName, where, targets]) => ({
-            source: sourceName,
-            where,
-            targets: targets ? targets.split(NAME_SEPARATOR).filter(Boolean) : []
-        }));
+    if (Buffer.byteLength(source, 'utf8') > MAX_PROBE_BYTES) {
+        return { records: [], diagnostic: `Lean dependency probe exceeds the ${MAX_PROBE_BYTES} byte input limit; no declarations were queried.` };
+    }
     try {
         require('node:fs').mkdirSync(path.dirname(probePath), { recursive: true });
         require('node:fs').writeFileSync(probePath, source, 'utf8');
         const result = spawnSync('lake', ['env', 'lean', probePath], {
             cwd: projectRoot,
             encoding: 'utf8',
-            maxBuffer: 8 * 1024 * 1024
+            maxBuffer: MAX_QUERY_OUTPUT_BYTES,
+            timeout: QUERY_TIMEOUT_MS,
+            killSignal: 'SIGKILL'
         });
         const output = `${result.stdout || ''}${result.stderr || ''}`;
-        const records = parse(output);
         if (result.error || result.status !== 0) {
             const tail = output.trim().slice(-4000);
-            return { records, diagnostic: tail || String(result.error?.message || `Lake exited with ${result.status}`) };
+            const reason = result.error?.code === 'ETIMEDOUT'
+                ? `Lean dependency query exceeded ${QUERY_TIMEOUT_MS} ms.`
+                : result.error?.code === 'ENOBUFS'
+                    ? `Lean dependency query exceeded the ${MAX_QUERY_OUTPUT_BYTES} byte output limit.`
+                    : String(result.error?.message || `Lake exited with ${result.status}${result.signal ? ` (${result.signal})` : ''}.`);
+            return { records: [], diagnostic: [reason, tail].filter(Boolean).join('\n') };
+        }
+        const requested = new Set(names), seen = new Set<string>();
+        const records: Array<{ source: string; where: LeanDependencyWhere; targets: string[] }> = [];
+        for (const line of output.split(/\r?\n/)) {
+            const offset = line.indexOf(RECORD_PREFIX);
+            if (offset < 0) continue;
+            const parts = line.slice(offset + RECORD_PREFIX.length).split('\t');
+            const [sourceName, where, rawTargets] = parts;
+            const targets = rawTargets ? rawTargets.split(NAME_SEPARATOR).filter(Boolean) : [];
+            const key = `${sourceName}\u0000${where}`;
+            if (parts.length !== 3 || !requested.has(sourceName) || (where !== 'type' && where !== 'proof')
+                || seen.has(key) || targets.some(target => !requested.has(target) || target === sourceName)) {
+                return { records: [], diagnostic: 'Lean dependency query returned malformed, duplicate, or unexpected records; its partial edges were discarded.' };
+            }
+            seen.add(key);
+            records.push({ source: sourceName, where, targets });
+        }
+        if (records.length !== names.length * 2) {
+            const missing = names.flatMap(name => (['type', 'proof'] as const)
+                .filter(where => !seen.has(`${name}\u0000${where}`)).map(where => `${name} (${where})`));
+            return { records: [], diagnostic: `Incomplete Lean dependency query: received ${records.length} of ${names.length * 2} records. Missing: ${missing.slice(0, 8).join(', ')}${missing.length > 8 ? ', …' : ''}. Partial edges were discarded.` };
         }
         return { records };
     } finally {
@@ -208,6 +241,7 @@ export function renderLeanDependencyReport(artifact: LeanDependencyArtifact): st
         '',
         '> This report compares explicit strict Markdown dependencies with direct references in elaborated Lean declaration types and proof values. Markdown-only edges merit direct review; Lean-only edges often record implementation detail or reusable support and are shown as supplemental context. Neither difference by itself establishes a mathematical conflict.',
         '',
+        ...(artifact.diagnostics.length ? ['**Query incomplete:** affected projects are unavailable and excluded from dependency comparisons. Their missing query results are not Markdown-only review candidates.', ''] : []),
         '| Metric | Count |',
         '| --- | ---: |',
         `| Strict Markdown edges | ${artifact.summary.markdownEdges} |`,
@@ -249,7 +283,11 @@ export function renderLeanDependencyReport(artifact: LeanDependencyArtifact): st
     return `${lines.join('\n').trimEnd()}\n`;
 }
 
-export async function collectLeanDependencies(workspaceRoot: string, index: LeanIndex, graph: any): Promise<LeanDependencyArtifact> {
+export async function collectLeanDependencies(workspaceRoot: string, index: LeanIndex, graph: any,
+    options: { cache?: boolean; outputRoot?: string } = {}): Promise<LeanDependencyArtifact> {
+    workspaceRoot = await fs.realpath(workspaceRoot);
+    const outputRoot = options.outputRoot || workspaceRoot;
+    const cached = options.cache === false ? {} : await readDependencyQueryCache(outputRoot);
     const nameToAnchors = new Map<string, Set<string>>();
     const declarationsByProject = new Map<string, string[]>();
     for (const [id, anchor] of Object.entries(index.anchors)) {
@@ -265,10 +303,20 @@ export async function collectLeanDependencies(workspaceRoot: string, index: Lean
 
     const edges = new Map<string, LeanDependencyEdge>();
     const diagnostics: LeanDependencyArtifact['diagnostics'] = [];
+    const unavailableProjects = new Set<string>();
     for (const project of index.projects) {
         const names = sorted(new Set(declarationsByProject.get(project.key) || []));
-        const query = queryProjectDependencies(workspaceRoot, project, names);
-        if (query.diagnostic) diagnostics.push({ projectKey: project.key, message: query.diagnostic });
+        const key = options.cache !== false && names.length > 0 && !queryInputDiagnostic(names) && leanModule(project)
+            ? await dependencyQueryKey(workspaceRoot, project, names) : undefined;
+        const previous = Object.prototype.hasOwnProperty.call(cached, project.key) ? cached[project.key] : undefined;
+        const query: { records: import('./lean-dependency-cache').DependencyRecord[]; diagnostic?: string } = key && previous?.key === key && completeDependencyRecords(previous.records, names)
+            ? { records: previous.records } : queryProjectDependencies(workspaceRoot, project, names, outputRoot);
+        if (key && !query.diagnostic) Object.defineProperty(cached, project.key, { value: { key, records: query.records }, enumerable: true, configurable: true, writable: true });
+        else delete cached[project.key];
+        if (query.diagnostic) {
+            diagnostics.push({ projectKey: project.key, message: query.diagnostic });
+            unavailableProjects.add(project.key);
+        }
         for (const record of query.records) {
             const fromIds = nameToAnchors.get(record.source) || new Set<string>();
             for (const targetName of record.targets) {
@@ -290,12 +338,14 @@ export async function collectLeanDependencies(workspaceRoot: string, index: Lean
 
     const markdownEdges = strictMarkdownEdges(graph, index);
     const anchoredIds = new Set(Object.keys(index.anchors));
-    const comparableMarkdownEdges = markdownEdges.filter(edge => anchoredIds.has(edge.from) && anchoredIds.has(edge.to));
+    const availableIds = new Set(Object.entries(index.anchors).filter(([, anchor]) =>
+        !anchor.declarations.some(declaration => unavailableProjects.has(declaration.projectKey))).map(([id]) => id));
+    const comparableMarkdownEdges = markdownEdges.filter(edge => availableIds.has(edge.from) && availableIds.has(edge.to));
     const unmappedMarkdownEdges = markdownEdges.filter(edge => !anchoredIds.has(edge.from) || !anchoredIds.has(edge.to));
     const markdownBySource = new Map<string, Set<string>>();
     comparableMarkdownEdges.forEach(edge => setFor(markdownBySource, edge.from).add(edge.to));
     const leanBySource = new Map<string, Set<string>>();
-    edges.forEach(edge => setFor(leanBySource, edge.from).add(edge.to));
+    edges.forEach(edge => { if (availableIds.has(edge.from) && availableIds.has(edge.to)) setFor(leanBySource, edge.from).add(edge.to); });
     const comparisons: Record<string, LeanDependencyComparison> = {};
     let sharedEdges = 0;
     let markdownOnlyEdges = 0;
@@ -338,8 +388,9 @@ export async function collectLeanDependencies(workspaceRoot: string, index: Lean
             unmappedMarkdownEdges: unmappedMarkdownEdges.length
         }
     };
-    await fs.mkdir(path.join(workspaceRoot, '.math-workspace'), { recursive: true });
-    await fs.writeFile(dependencyPath(workspaceRoot), `${JSON.stringify(artifact, null, 2)}\n`, 'utf8');
-    await fs.writeFile(reportPath(workspaceRoot), renderLeanDependencyReport(artifact), 'utf8');
+    await fs.mkdir(path.join(outputRoot, '.math-workspace'), { recursive: true });
+    await fs.writeFile(dependencyPath(outputRoot), `${JSON.stringify(artifact, null, 2)}\n`, 'utf8');
+    await fs.writeFile(reportPath(outputRoot), renderLeanDependencyReport(artifact), 'utf8');
+    if (options.cache !== false) await writeDependencyQueryCache(outputRoot, cached);
     return artifact;
 }

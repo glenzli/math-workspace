@@ -8,6 +8,9 @@ export interface ReaderChangePreviewHost {
     request(route: string, init?: RequestInit): Promise<Response>;
     render(source: string, previous?: Preview): string;
     beforeOpen(): void;
+    route?(): string;
+    title?(): string;
+    description?(): string;
 }
 
 /** A read-only old-manuscript window with its own request, context and drag lifecycle. */
@@ -87,7 +90,7 @@ export class ReaderChangePreview {
         this.status = 'loading'; this.payload = undefined; this.render(); this.place();
         const current = () => this.panel === panel && generation === this.generation && identity === this.contextIdentity() && !abort.signal.aborted;
         try {
-            const response = await this.host.request('/api/page-before?path=' + encodeURIComponent(context.filePath), { signal: abort.signal, cache: 'no-store', headers: { 'x-math-workspace-token': context.token, 'x-math-workspace-project': context.project } });
+            const response = await this.host.request(this.host.route?.() || '/api/page-before?path=' + encodeURIComponent(context.filePath), { signal: abort.signal, cache: 'no-store', headers: { 'x-math-workspace-token': context.token, 'x-math-workspace-project': context.project } });
             const payload = response.ok ? await response.json() as Preview : undefined;
             if (!current()) return;
             if (payload?.filePath === context.filePath && payload.sourceHash === context.sourceHash && (!context.commit || payload.commit === context.commit) && payload.status === 'ready') {
@@ -98,10 +101,10 @@ export class ReaderChangePreview {
     }
     private translate(): void {
         if (!this.panel) return;
-        this.panel.querySelector('h2')!.textContent = this.t('此处的旧稿', 'Previous content here');
+        this.panel.querySelector('h2')!.textContent = this.host.title?.() || this.t('此处的旧稿', 'Previous content here');
         this.panel.querySelector('[data-preview-drag]')!.setAttribute('aria-label', this.t('移动旧稿窗口：拖动或用方向键，Home 回到原处', 'Move previous-content window: drag or use arrow keys; Home resets position'));
         describeReaderIconAction(this.panel.querySelector<HTMLButtonElement>('[data-preview-close]')!, this.t('关闭旧稿窗口', 'Close previous content'));
-        this.panel.querySelector<HTMLElement>('[data-preview-description]')!.textContent = this.t('上次提交', 'Last commit') + (this.payload?.commit ? ' · ' + this.payload.commit.slice(0, 8) : '')
+        this.panel.querySelector<HTMLElement>('[data-preview-description]')!.textContent = (this.host.description?.() || this.t('上次提交', 'Last commit') + (this.payload?.commit ? ' · ' + this.payload.commit.slice(0, 8) : ''))
             + (this.status === 'ready' ? this.insertion ? this.t(' · 此处为新增内容，显示相邻旧稿', ' · Added here; showing adjacent old context') : this.t(' · 对照正文，可拖动标题移开窗口', ' · Compare with the page; drag the title to move') : '');
         this.panel.querySelectorAll<HTMLButtonElement>('[data-preview-expand]').forEach(button => {
             const direction = button.dataset.previewExpand;

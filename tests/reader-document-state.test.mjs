@@ -28,10 +28,8 @@ export async function testReaderDocumentState() {
         assert.equal(state.lifecycles[filePath].changedSinceStable, true);
         assert.equal(state.records[filePath].stage, 'stable', 'Automatic presentation preserves the explicit confirmation record.');
         assert.equal(await fs.readFile(stateFile, 'utf8'), savedBytes, 'Reading changed prose never writes document metadata.');
-        state = await save({ checkpointLabel: 'RC2' });
-        assert.equal(state.lifecycles[filePath].stage, 'revising');
-        assert.equal(state.lifecycles[filePath].changedSinceCheckpoint, false);
-        assert.equal(state.records[filePath].stableContentHash, stableHash, 'A milestone does not reconfirm the stable draft.');
+        await assert.rejects(save({ checkpointLabel: 'RC2' }), /successful publication/);
+        assert.equal(await fs.readFile(stateFile, 'utf8'), savedBytes, 'A rejected manual milestone preserves existing metadata.');
         state = await save({ clearCheckpoint: true });
         assert.equal(state.lifecycles[filePath].stage, 'revising');
         assert.equal(state.records[filePath].stableContentHash, stableHash);
@@ -49,6 +47,15 @@ export async function testReaderDocumentState() {
         state = await read(temporary, config, documents);
         assert.equal(state.lifecycles[filePath].stage, 'stable');
         assert.equal(state.records[filePath].stableContentHash, undefined, 'Legacy records never silently adopt current prose as a stable baseline.');
+        assert.equal(state.lifecycles[filePath].stableBaselineMissing, true, 'Legacy stable records explicitly disclose that changes cannot yet be determined.');
+        const legacyBytes = await fs.readFile(stateFile, 'utf8');
+        documents.set(filePath, original);
+        assert.equal((await read(temporary, config, documents)).lifecycles[filePath].stableBaselineMissing, true);
+        assert.equal(await fs.readFile(stateFile, 'utf8'), legacyBytes);
+        state = await save({ stage: 'stable' });
+        assert.equal(state.lifecycles[filePath].stableBaselineMissing, false);
+        documents.set(filePath, revised);
+        assert.equal((await read(temporary, config, documents)).lifecycles[filePath].changedSinceStable, true);
         const draftConfig = { documents: { collections: [{ id: 'ideas', mode: 'draft', include: ['book/**'] }] } };
         assert.equal((await read(temporary, draftConfig, documents)).lifecycles[filePath].stage, undefined);
         await assert.rejects(update(temporary, draftConfig, documents, { filePath, stage: 'stable' }), /Draft collections/);

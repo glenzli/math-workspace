@@ -4,6 +4,7 @@ import * as crypto from 'node:crypto';
 import { formatDisplayNumber, HASH_ID_RE, toPosix, typeName, type LabelData } from '@math-workspace/core';
 import { loadWorkspaceSnapshot, type WorkspaceSnapshot } from '../reader/workspace';
 import { leanProjects, type LeanDeclarationAnchor, type LeanProjectConfig } from './lean-index';
+import type { FileHashCache, ReadInputs } from '../reader/input-cache';
 import type { DeclarationEvidence, LeanReviewEvidence, ProjectEvidence, SourceSnippet } from './lean-review';
 
 const nodeFs = require('node:fs/promises');
@@ -129,7 +130,8 @@ async function declarationSource(root: string, declaration: LeanDeclarationAncho
 
 export interface ProjectInputs { fingerprint: string; toolchain: string; diagnostic?: string }
 
-export async function manifestDependencies(root: string, projectRoot: string): Promise<Array<{ directory: string; gitRevision?: string }>> {
+export async function manifestDependencies(root: string, projectRoot: string, inputs?: ReadInputs): Promise<Array<{ directory: string; gitRevision?: string }>> {
+    await inputs?.track(path.join(projectRoot, 'lake-manifest.json'));
     const manifestPath = await reviewSafePath(root, toPosix(path.relative(root, path.join(projectRoot, 'lake-manifest.json'))), true);
     if (!manifestPath) return [];
     const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8'));
@@ -150,7 +152,7 @@ export async function manifestDependencies(root: string, projectRoot: string): P
     return dependencies;
 }
 
-export async function inputFingerprint(root: string, project: LeanProjectConfig): Promise<ProjectInputs> {
+export async function inputFingerprint(root: string, project: LeanProjectConfig, inputs?: ReadInputs, hashes?: FileHashCache): Promise<ProjectInputs> {
     const projectRoot = await reviewSafePath(root, project.root);
     const files = new Map<string, string>();
     const visited = new Set<string>();
@@ -159,30 +161,40 @@ export async function inputFingerprint(root: string, project: LeanProjectConfig)
     const visit = async (directory: string, packages = false): Promise<void> => {
         if (visited.has(directory)) return;
         visited.add(directory);
+        await inputs?.track(directory);
         const entries = await fs.readdir(directory, { withFileTypes: true });
         for (const entry of entries) {
             if (['.git', 'node_modules', '.math-workspace'].includes(entry.name)) continue;
             const candidate = path.join(directory, entry.name);
+            const isInput = entry.name.endsWith('.lean') || ['lakefile.toml', 'lake-manifest.json', 'lean-toolchain'].includes(entry.name);
             if (entry.isSymbolicLink()) {
+                await inputs?.track(candidate);
+                // Dependencies may link ancillary scripts or docs. Only ignore a link after
+                // confirming it stays inside the workspace and cannot hide a source directory.
+                const resolved = await reviewSafePath(root, toPosix(path.relative(root, candidate)));
+                if (!isInput && (await fs.stat(resolved!)).isFile()) continue;
                 // Sources beneath symlinks could be executed by Lake but are not safely fingerprinted.
                 throw new LeanReviewError(400, `Lean input symlink is not supported for review evidence: ${toPosix(path.relative(root, candidate))}`);
             }
             if (entry.isDirectory()) {
                 if (entry.name !== '.lake') await visit(candidate, packages);
-            } else if (entry.isFile() && (entry.name.endsWith('.lean') || ['lakefile.toml', 'lake-manifest.json', 'lean-toolchain'].includes(entry.name))) {
-                const text = await fs.readFile(candidate, 'utf8');
-                bytes += text.length;
+            } else if (entry.isFile() && isInput) {
+                await inputs?.track(candidate);
+                const value = hashes ? await hashes.read(candidate, true, inputs) : undefined;
+                const text = value ? undefined : await fs.readFile(candidate, 'utf8');
+                bytes += value ? value.length : text!.length;
                 if (files.size >= MAX_INPUT_FILES || bytes > MAX_INPUT_BYTES) throw new LeanReviewError(413, 'Lean project inputs exceed the bounded review evidence limit.');
-                files.set(toPosix(path.relative(root, candidate)), reviewHash(text));
+                files.set(toPosix(path.relative(root, candidate)), value ? value.hash : reviewHash(text!));
             }
         }
     };
     await visit(projectRoot!);
     try {
-        for (const dependency of await manifestDependencies(root, projectRoot!)) await visit(dependency.directory, true);
+        for (const dependency of await manifestDependencies(root, projectRoot!, inputs)) await visit(dependency.directory, true);
         const manifestFile = await reviewSafePath(root, toPosix(path.relative(root, path.join(projectRoot!, 'lake-manifest.json'))), true);
         const manifest = manifestFile ? JSON.parse(await fs.readFile(manifestFile, 'utf8')) : {};
         const lakeDir = typeof manifest.lakeDir === 'string' ? manifest.lakeDir : '.lake';
+        await inputs?.track(path.resolve(projectRoot!, lakeDir, 'package-overrides.json'));
         const override = await reviewSafePath(root, toPosix(path.relative(root, path.resolve(projectRoot!, lakeDir, 'package-overrides.json'))), true);
         if (override) {
             files.set(toPosix(path.relative(root, override)), reviewHash(await fs.readFile(override, 'utf8')));
@@ -195,6 +207,7 @@ export async function inputFingerprint(root: string, project: LeanProjectConfig)
     let binaryIdentity: unknown = 'unavailable';
     if (toolchainRoot) {
         try {
+            await inputs?.track(path.join(toolchainRoot, 'bin', 'lean'));
             const stat = await fs.stat(path.join(toolchainRoot, 'bin', 'lean'));
             binaryIdentity = { path: toolchainRoot, size: stat.size, mtimeMs: stat.mtimeMs };
         } catch (_error) { /* Missing toolchain remains visibly unavailable. */ }
@@ -319,6 +332,40 @@ export interface EvidenceProcessControl {
     cancelled(): boolean;
     onProcess(process: any | undefined): void;
     phase(value: string): void;
+    build?(key: string, perform: (inputs: ReadInputs) => Promise<ProjectEvidence['build']>): Promise<ProjectEvidence['build']>;
+    imports?: Record<string, string[]>;
+}
+
+async function trackBuiltEnvironment(root: string, cwd: string, lake: string, control: EvidenceProcessControl, inputs: ReadInputs): Promise<void> {
+    const result = await runBounded(lake, ['env', process.execPath, '-e', 'console.log(JSON.stringify(process.env.LEAN_PATH || ""))'], cwd, control);
+    let paths: string[];
+    try { paths = JSON.parse(result.output.trim().split(/\r?\n/).at(-1) || '').split(require('node:path').delimiter).filter(Boolean).map(file => path.resolve(cwd, file)); }
+    catch { inputs.disable(); return; }
+    if (result.exitCode !== 0 || !paths.length) { inputs.disable(); return; }
+    await trackLeanBuildOutputs(root, paths, inputs, path.dirname(path.dirname(lake)));
+}
+
+export async function trackLeanBuildOutputs(root: string, paths: string[], inputs: ReadInputs, toolchainRoot?: string): Promise<void> {
+    const visited = new Set<string>();
+    const visit = async (directory: string) => {
+        if (visited.has(directory)) return; visited.add(directory);
+        if (!reviewPathInside(root, directory) && !(toolchainRoot && reviewPathInside(toolchainRoot, directory))) { inputs.disable(); return; }
+        await inputs.track(directory);
+        let entries: any[];
+        try { entries = await fs.readdir(directory, { withFileTypes: true }); }
+        catch (error: any) { if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') inputs.disable(); return; }
+        for (const entry of entries) {
+            const file = path.join(directory, entry.name);
+            if (entry.isSymbolicLink()) { await inputs.track(file); continue; }
+            if (entry.isDirectory()) await visit(file);
+            else if (/\.(?:olean(?:\.[\w]+)?|ir|so|dylib|dll)$/.test(entry.name)) await inputs.track(file);
+        }
+    };
+    for (const directory of paths) {
+        await visit(directory);
+        // Lake places native library artifacts beside the Lean module directory.
+        if (path.basename(directory) === 'lean' && reviewPathInside(root, directory)) await visit(path.dirname(directory));
+    }
 }
 
 async function runBounded(command: string, args: string[], cwd: string, control: EvidenceProcessControl): Promise<{ exitCode: number | null; output: string }> {
@@ -358,9 +405,10 @@ async function runBounded(command: string, args: string[], cwd: string, control:
 function leanString(value: string): string { return JSON.stringify(value); }
 
 /** All semantic material comes from Lean's environment, never from source regexes. */
-export function generatedReviewProbe(module: string, names: string[]): string {
-    if (!LEAN_NAME.test(module) || names.some(name => !LEAN_NAME.test(name))) throw new LeanReviewError(400, 'Unsupported Lean module or declaration identifier.');
-    return `import Lean\nimport ${module}\n\nopen Lean Elab Command Meta\nset_option pp.explicit true\nset_option pp.universes true\nset_option pp.fullNames true\nset_option format.width 120\n\ndef mw_review_names : Array Name := #[${names.map(name => `\`${name}`).join(', ')}]\ndef mw_review_strings (names : Array Name) : Json := toJson (names.toList.map Name.toString)\n\nelab "mw_review_emit" : command => do\n  let env ← getEnv\n  let mut requested := mw_review_names\n  for name in mw_review_names do\n    if let some info := env.find? name then\n      for dependency in info.type.getUsedConstants do\n        if !requested.contains dependency && requested.size < 80 then\n          requested := requested.push dependency\n  for name in requested do\n    match env.find? name with\n    | none => logWarning m!"Unresolved review declaration: {name}"\n    | some info =>\n      let typeText ← liftTermElabM do return (← ppExpr info.type).pretty\n      let valueText ← liftTermElabM do\n        match info with\n        | .defnInfo _ | .opaqueInfo _ =>\n          match info.value? true with\n          | some value => return (← ppExpr value).pretty\n          | none => return ""\n        | _ => return ""\n      let typeDeps := info.type.getUsedConstants\n      let proofDeps := match info.value? true with\n        | some value => value.getUsedConstants\n        | none => #[]\n      let axioms ← collectAxioms name\n      let moduleName ← findModuleOf? name\n      let sourcePath ← liftIO do\n        match moduleName with\n        | none => pure ""\n        | some mod =>\n          try pure (← findLean (← getSrcSearchPath) mod).toString\n          catch _ => pure ""\n      let oleanPath ← liftIO do\n        match moduleName with\n        | none => pure ""\n        | some mod =>\n          try pure (← findOLean mod).toString\n          catch _ => pure ""\n      let ranges ← findDeclarationRanges? name\n      let startLine := ranges.map (·.range.pos.line) |>.getD 0\n      let endLine := ranges.map (·.range.endPos.line) |>.getD 0\n      let kind := match info with\n        | .axiomInfo _ => "axiom"\n        | .thmInfo _ => "theorem"\n        | .defnInfo _ => "def"\n        | .opaqueInfo _ => "opaque"\n        | .inductInfo _ => "inductive"\n        | .ctorInfo _ => "constructor"\n        | .recInfo _ => "recursor"\n        | .quotInfo _ => "quotient"\n      let result := Json.mkObj [\n        ("name", toJson name.toString), ("type", toJson typeText), ("value", toJson valueText),\n        ("kind", toJson kind), ("module", toJson (moduleName.map Name.toString |>.getD "")),\n        ("sourcePath", toJson sourcePath), ("oleanPath", toJson oleanPath),\n        ("startLine", toJson startLine), ("endLine", toJson endLine),\n        ("typeDependencies", mw_review_strings typeDeps), ("proofDependencies", mw_review_strings proofDeps),\n        ("axioms", mw_review_strings axioms)]\n      logInfo m!"${RECORD_PREFIX}{result.compress}"\n\nmw_review_emit\n`;
+export function generatedReviewProbe(module: string | string[], names: string[]): string {
+    const modules = Array.isArray(module) ? [...new Set(module)] : [module];
+    if (!modules.length || modules.some(item => !LEAN_NAME.test(item)) || names.some(name => !LEAN_NAME.test(name))) throw new LeanReviewError(400, 'Unsupported Lean module or declaration identifier.');
+    return `import Lean\n${modules.map(item => `import ${item}`).join("\n")}\n\nopen Lean Elab Command Meta\nset_option pp.explicit true\nset_option pp.universes true\nset_option pp.fullNames true\nset_option format.width 120\n\ndef mw_review_names : Array Name := (${JSON.stringify(names.join("\n"))}).splitOn "\\n" |>.toArray.map String.toName\ndef mw_review_strings (names : Array Name) : Json := toJson (names.toList.map Name.toString)\n\nelab "mw_review_emit" : command => do\n  let env ← getEnv\n  let mut requested := mw_review_names\n  for name in mw_review_names do\n    if let some info := env.find? name then\n      for dependency in info.type.getUsedConstants do\n        if !requested.contains dependency && requested.size < 80 then\n          requested := requested.push dependency\n  for name in requested do\n    match env.find? name with\n    | none => logWarning m!"Unresolved review declaration: {name}"\n    | some info =>\n      let typeText ← liftTermElabM do return (← ppExpr info.type).pretty\n      let valueText ← liftTermElabM do\n        match info with\n        | .defnInfo _ | .opaqueInfo _ =>\n          match info.value? true with\n          | some value => return (← ppExpr value).pretty\n          | none => return ""\n        | _ => return ""\n      let typeDeps := info.type.getUsedConstants\n      let proofDeps := match info.value? true with\n        | some value => value.getUsedConstants\n        | none => #[]\n      let axioms ← collectAxioms name\n      let moduleName ← findModuleOf? name\n      let sourcePath ← liftIO do\n        match moduleName with\n        | none => pure ""\n        | some mod =>\n          try pure (← findLean (← getSrcSearchPath) mod).toString\n          catch _ => pure ""\n      let oleanPath ← liftIO do\n        match moduleName with\n        | none => pure ""\n        | some mod =>\n          try pure (← findOLean mod).toString\n          catch _ => pure ""\n      let ranges ← findDeclarationRanges? name\n      let startLine := ranges.map (·.range.pos.line) |>.getD 0\n      let endLine := ranges.map (·.range.endPos.line) |>.getD 0\n      let kind := match info with\n        | .axiomInfo _ => "axiom"\n        | .thmInfo _ => "theorem"\n        | .defnInfo _ => "def"\n        | .opaqueInfo _ => "opaque"\n        | .inductInfo _ => "inductive"\n        | .ctorInfo _ => "constructor"\n        | .recInfo _ => "recursor"\n        | .quotInfo _ => "quotient"\n      let result := Json.mkObj [\n        ("name", toJson name.toString), ("type", toJson typeText), ("value", toJson valueText),\n        ("kind", toJson kind), ("module", toJson (moduleName.map Name.toString |>.getD "")),\n        ("sourcePath", toJson sourcePath), ("oleanPath", toJson oleanPath),\n        ("startLine", toJson startLine), ("endLine", toJson endLine),\n        ("typeDependencies", mw_review_strings typeDeps), ("proofDependencies", mw_review_strings proofDeps),\n        ("axioms", mw_review_strings axioms)]\n      logInfo m!"${RECORD_PREFIX}{result.compress}"\n\nmw_review_emit\n`;
 }
 
 export async function refreshReviewEvidence(context: ReviewContext, control: EvidenceProcessControl, expansion?: { projectKey: string; name: string }): Promise<LeanReviewEvidence> {
@@ -391,20 +439,28 @@ export async function refreshReviewEvidence(context: ReviewContext, control: Evi
                     throw new Error('A local Lake dependency is not at its locked Git revision. Resolve it deliberately outside the Reader; no fetch or checkout was attempted.');
                 }
             }
-            control.phase(`Building ${project.key} with installed toolchain (offline)`);
-            const startedAt = new Date().toISOString();
             const args = ['--offline', '--no-cache', '--rehash', 'build', ...(project.target ? [project.target] : [module])];
             if (project.target?.startsWith('-')) throw new Error('A Lean build target cannot be an option.');
-            const result = await runBounded(lake, args, cwd, control);
-            current.build = { state: result.exitCode === 0 ? 'passed' : 'failed', command: [lake, ...args], startedAt,
-                finishedAt: new Date().toISOString(), exitCode: result.exitCode, output: result.output.slice(-12000), inputFingerprint: current.inputFingerprint };
-            if (result.exitCode !== 0) throw new Error(`Local Lean build failed. ${result.output.trim().slice(-2000)}`);
+            const perform = async (inputs?: ReadInputs): Promise<ProjectEvidence['build']> => {
+                control.phase(`Building ${project.key} with installed toolchain (offline)`);
+                const startedAt = new Date().toISOString(), result = await runBounded(lake, args, cwd, control);
+                const receipt: ProjectEvidence['build'] = { state: result.exitCode === 0 ? 'passed' : 'failed', command: [lake, ...args], startedAt,
+                    finishedAt: new Date().toISOString(), exitCode: result.exitCode, output: result.output.slice(-12000), inputFingerprint: current.inputFingerprint };
+                if (inputs && receipt.state === 'passed') {
+                    if ((await inputFingerprint(context.root, project)).fingerprint !== current.inputFingerprint) throw new Error('Lean inputs changed during build.');
+                    await trackBuiltEnvironment(context.root, cwd, lake, control, inputs);
+                }
+                return receipt;
+            };
+            current.build = control.build ? await control.build(JSON.stringify([context.root, project, current.inputFingerprint]), perform) : await perform();
+            if (current.build.state !== 'passed') throw new Error(`Local Lean build failed. ${current.build.output?.trim().slice(-2000)}`);
+            if (current.build.reused) control.phase(`Reusing verified ${project.key} build; reading Lean evidence`);
             control.phase(`Reading elaborated types and recursive axioms for ${project.key}`);
             const names = evidence.declarations.filter(item => item.projectKey === project.key).map(item => item.qualifiedName);
             if (expansion) names.push(expansion.name);
             const probePath = path.join(context.root, '.math-workspace', `lean-review-probe-${crypto.randomBytes(8).toString('hex')}.lean`);
             try {
-                await fs.writeFile(probePath, generatedReviewProbe(module, [...new Set(names)]), 'utf8');
+                await fs.writeFile(probePath, generatedReviewProbe(control.imports?.[project.key] || module, [...new Set(names)]), 'utf8');
                 const probe = await runBounded(lake, ['--offline', '--no-cache', 'env', lean, probePath], cwd, control);
                 if (probe.exitCode !== 0) throw new Error(`Lean evidence probe failed. ${probe.output.trim().slice(-3000)}`);
                 const seen = new Set<string>();

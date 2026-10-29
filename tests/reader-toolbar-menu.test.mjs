@@ -209,7 +209,10 @@ export async function readerToolbarHarness(options = {}) {
     await load('reader-uncommitted.ts', './reader-uncommitted');
     await load('reader-page-analysis.ts', './reader-page-analysis');
     await load('reader-search.ts', './reader-search');
+    await load('reader-plain-navigation.ts', './reader-plain-navigation');
     await load('reader-change-preview.ts', './reader-change-preview');
+    await load('reader-document-history.ts', './reader-document-history');
+    await load('reader-publication-status.ts', './reader-publication-status');
     await load('reader-change-navigation.ts', './reader-change-navigation');
     await load('reader-toolbar-panel.ts', './reader-toolbar-panel');
     await load('reader-create-page.ts', './reader-create-page');
@@ -276,7 +279,7 @@ async function documentStageUiContract() {
                 assert.deepEqual(shape(row.querySelector('.reader-page-integration')), shape((() => { const value = document.createElement('span'); value.append(h.icons.readerIcon('integration-unmanaged')); return value; })()), 'Stage decoration does not alter the independent integration chain glyph.');
                 for (const [choice, choiceKey] of stageOptions) {
                     click(header);
-                    assert.match(find('.reader-document-stage-summary').textContent, /RC1 <careful>/);
+                    assert.doesNotMatch(find('.reader-document-stage-summary').textContent, /RC1 <careful>/, 'Legacy manual milestones do not define the current publication version.');
                     const choices = find('.reader-document-stage-actions').querySelectorAll('button');
                     assert.deepEqual(choices.map(button => button.textContent), stageOptions.map(([, key]) => h.words[language][key]));
                     const action = choices[stageOptions.findIndex(([stage]) => stage === choice)];
@@ -304,11 +307,10 @@ async function documentStageUiContract() {
                     assert.equal(find('.reader-nav-context-menu'), null);
                 }
                 click(header);
-                const checkpoint = find('.reader-document-stage-checkpoint'); checkpoint.querySelector('input').value = 'RC2 <literal>';
-                click(checkpoint.querySelector('button')); await drain();
-                assert.deepEqual(submitted.at(-1), { route: '/api/document-state', body: { filePath: page.filePath, checkpointLabel: 'RC2 <literal>' } });
-                click(header); click(find('.reader-document-stage-clear')); await drain();
-                assert.deepEqual(submitted.at(-1), { route: '/api/document-state', body: { filePath: page.filePath, clearCheckpoint: true } });
+                assert.equal(find('.reader-document-stage-checkpoint'), null, 'Publication creates milestones; no manual name field or record button remains.');
+                assert.equal(find('.reader-document-stage-clear'), null);
+                assert.ok(find('.reader-document-history'));
+                app.toolbarPanel.close();
                 assert.equal(JSON.stringify(page.lifecycle), originalLifecycle, 'Rendering and choice projection never mutate persisted stage/checkpoint input.');
             }
             app.page = { filePath: exploratory.filePath, page: exploratory, content: '', labels: {} };

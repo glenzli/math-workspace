@@ -31,7 +31,7 @@ export async function testReaderUiLanguage() {
         app.markdown = renderer.createFormalRenderer();
         const id = 'h-aaaaaaaaaaaaaaaa';
         const page = { kind: 'chapter', filePath: 'book/01.md', title: '原稿标题', displayHeading: '第1章 原稿标题', bookKey: 'book',
-            documentMode: 'formal', lifecycle: { stage: 'stable', checkpoint: { label: '关闭', recordedAt: '', contentHash: 'same' }, changedSinceCheckpoint: true },
+            documentMode: 'formal', lifecycle: { stage: 'stable', publication: { label: '1.0', recordedAt: '', contentHash: 'same', kind: 'publication' }, changedSincePublication: true },
             integration: { status: 'managed', stableAnchorCount: 1, temporaryAnchorCount: 0, issueCount: 0 } };
         const source = `# 原稿标题\n\n定理 #${id}（原稿结论）：正文保持中文。\n\n引用 @${id}。\n`;
         app.state = { ...app.state, available: true, language: 'zh', requestToken: 'token-a', pages: [page] };
@@ -53,7 +53,7 @@ export async function testReaderUiLanguage() {
         assert.equal(menu.hidden, false); assert.equal(find('#reader-interface-language'), language); assert.equal(find('#reader-appearance'), appearance);
         assert.equal(language.getAttribute('aria-label'), 'Interface language'); assert.equal(appearance.getAttribute('aria-label'), 'Appearance');
         assert.equal(display.getAttribute('aria-label'), 'Settings'); assert.equal(status.querySelector('.reader-document-stage-label').textContent, h.words.en.documentStageStable);
-        assert.match(status.dataset.readerTooltip, /Changed|changed/); assert.match(navRow.getAttribute('aria-label'), /Document stage/);
+        assert.match(status.dataset.readerTooltip, /Unpublished updates/); assert.match(navRow.getAttribute('aria-label'), /Document stage/);
         assert.match(find('[data-reader-lean-anchor]').getAttribute('aria-label'), /^Lean anchor:/);
         assert.equal(app.state.language, 'zh'); assert.equal(app.article.lang, 'zh'); assert.equal(app.page.content, source);
         assert.equal(app.article.textContent, originalText); assert.equal(renders, 1); assert.equal(app.main.scrollTop, 387);

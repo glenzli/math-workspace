@@ -2,7 +2,7 @@ import * as path from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { findMathWorkspaceRoot } from '../project-root';
+import { resolveReaderTarget } from '../reader/open-target';
 import { startReaderServer, type FormalReaderServer } from '../reader/server';
 import { WorkspaceQueries } from './workspace-queries';
 import { registerReaderApp } from './reader-app';
@@ -36,20 +36,15 @@ class ReaderServerRegistry {
 
     async open(projectRoot?: string, pagePath?: string): Promise<ReaderLaunch> {
         const requestedRoot = projectRoot || this.options.rootPath || process.cwd();
-        const rootPath = await findMathWorkspaceRoot(path.resolve(requestedRoot));
-        const page = normalizePagePath(pagePath);
+        const target = await resolveReaderTarget(path.resolve(requestedRoot));
+        const rootPath = target.rootPath;
+        const page = normalizePagePath(pagePath || target.pagePath);
 
-        if (!rootPath) {
-            if (projectRoot || this.options.rootPath) {
-                throw new Error('No Math Workspace project was found at or above that path. Run `math-workspace init` first.');
-            }
-            return this.openLauncher();
-        }
 
         const key = `project:${rootPath}`;
         let reader = this.servers.get(key);
         if (!reader) {
-            reader = await startReaderServer({ rootPath, port: this.options.port || 0 });
+            reader = await startReaderServer({ rootPath, initialPagePath: page, port: this.options.port || 0 });
             this.servers.set(key, reader);
         }
         const url = page ? `${reader.url}/?path=${encodeURIComponent(page)}` : reader.url;
@@ -177,7 +172,7 @@ export async function runReaderMcpServer(options: ReaderMcpServerOptions = {}): 
 
     server.registerTool('open', {
         title: 'Open Math Workspace',
-        description: 'Start or reuse the local Math Workspace for a prepared project, optionally opening one Markdown page.',
+        description: 'Open a local Markdown file or folder, with workspace tools for configured projects and reading mode otherwise.',
         inputSchema: {
             projectRoot: z.string().optional().describe('Absolute or relative root of a project containing .math-workspace/config.json. Defaults to the MCP working directory.'),
             pagePath: z.string().optional().describe('Project-relative Markdown path to open, such as book/01-foundations.md.')

@@ -160,4 +160,23 @@ export class PublicationStore {
     async writeRepository(value: PublicationRepositoryState): Promise<void> {
         await atomicJson(this.root, `${this.relativeDirectory}/repositories/${publicationId(value.profileId)}/${buildId(value.buildId)}.json`, value);
     }
+    async packageRebuilds(id: string): Promise<import('./types').PublicationPackageReceipt[]> {
+        const directory = await this.directory(`package-rebuilds/${publicationId(id)}`); let builds: string[];
+        try { builds = await fs.readdir(directory); } catch (error: any) { if (error.code === 'ENOENT') return []; throw error; }
+        const receipts: import('./types').PublicationPackageReceipt[] = [];
+        for (const release of builds) if (/^[a-f0-9]{32}$/.test(release)) {
+            const folder = await safePath(directory, release);
+            for (const name of await fs.readdir(folder)) if (/^[a-f0-9]{32}\.json$/.test(name)) {
+                const value = await optionalJson(await safePath(folder, name));
+                if (value?.schema !== 'math-workspace.publication-package-rebuild/v1' || value.profileId !== id || value.buildId !== release || value.id !== name.slice(0,-5)) throw new Error('Invalid package rebuild receipt.');
+                receipts.push(value);
+            }
+        }
+        return receipts.sort((a,b) => b.startedAt.localeCompare(a.startedAt));
+    }
+    async writePackageRebuild(value: import('./types').PublicationPackageReceipt): Promise<void> {
+        if (!/^[a-f0-9]{32}$/.test(value.id)) throw new Error('Invalid package rebuild identity.');
+        await atomicJson(this.root, `${this.relativeDirectory}/package-rebuilds/${publicationId(value.profileId)}/${buildId(value.buildId)}/${value.id}.json`, value);
+    }
+
 }

@@ -4,6 +4,9 @@ import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 import { staticFigureMarkdown } from '../figures/reference';
 import { figureMarkdownForPdf } from '../figures/captions';
+import { noteMarkdownForPdf } from '../notes/pdf';
+import { collectResources, normalizeDisplayMath, rebaseMarkdownResources, literalMarkdownMask } from '../publication/resources';
+import { writeMarkdownExport } from './markdown-export';
 
 import {
     DEFAULT_CONFIG,
@@ -330,7 +333,7 @@ function printLeanUsage(): void {
   math-workspace lean verify
   math-workspace lean capture
   math-workspace lean build [--project <key>]
-  math-workspace lean dependencies
+  math-workspace lean dependencies [--fresh]
 
 The Lean index records stable docstring anchors. ` + '`capture`' + ` records the reviewed Markdown/declaration contract; ` + '`build`' + ` records the configured Lake build result. Neither result by itself claims complete formalization or proof coverage.`);
 }
@@ -347,7 +350,7 @@ async function lean(args: string[] = []): Promise<void> {
     const validProjectOption = action === 'build'
         && (rest.length === 0 || (projectOption === 0 && rest.length === 2 && !!projectKey));
     if (!['scan', 'coverage', 'verify', 'capture', 'build', 'dependencies'].includes(action)
-        || (action !== 'build' && rest.length > 0)
+        || (action !== 'build' && rest.length > 0 && !(action === 'dependencies' && rest.length === 1 && rest[0] === '--fresh'))
         || (action === 'build' && !validProjectOption)) {
         printLeanUsage();
         process.exitCode = 1;
@@ -355,6 +358,7 @@ async function lean(args: string[] = []): Promise<void> {
     }
 
     let state = await scanWorkspace();
+    let dependencyQueryFailed = false;
     if (action === 'capture') {
         await writeLeanContracts(ROOT, captureLeanContracts(state.leanIndex, state.labels));
         state = await scanWorkspace();
@@ -368,14 +372,18 @@ async function lean(args: string[] = []): Promise<void> {
         if (failed.length > 0) process.exitCode = 1;
     }
     if (action === 'dependencies') {
-        const artifact = await collectLeanDependencies(ROOT, state.leanIndex, state.dependencyGraph);
+        const artifact = await collectLeanDependencies(ROOT, state.leanIndex, state.dependencyGraph, { cache: !rest.includes('--fresh') });
         state = await scanWorkspace();
-        if (artifact.diagnostics.length > 0) process.exitCode = 1;
+        if (artifact.diagnostics.length > 0) {
+            dependencyQueryFailed = true;
+            process.exitCode = 1;
+            artifact.diagnostics.forEach(diagnostic => console.error(`Lean dependency query (${diagnostic.projectKey}): ${diagnostic.message}`));
+        }
     }
     await writeArtifacts(state);
     const summary = state.leanIndex.summary;
     const errors = state.leanIndex.diagnostics.filter(diagnostic => diagnostic.severity === 'error');
-    const status = errors.length > 0 ? 'ERROR' : 'OK';
+    const status = errors.length > 0 || dependencyQueryFailed ? 'ERROR' : 'OK';
     console.log(`${status} lean ${action}: ${summary.anchors} anchors, ${summary.declarations} declarations, ${summary.matchedAnchors} matched, ${summary.unknownAnchors} unknown`);
     const review = state.leanIndex.statusSummary;
     if (review) {
@@ -895,56 +903,23 @@ function rewriteFormalRefsForExport(text, sourceFilePath, state) {
 
 type ExportLinkTargetMode = 'root' | 'preserve';
 
-function normalizeExportLinkTarget(rawTarget, sourceFilePath) {
-    const raw = String(rawTarget || '');
-    const match = raw.match(/^(\s*<?)([^\s>]+)(>?[\s\S]*)$/);
-    if (!match) return raw;
-
-    const target = match[2];
-    if (!target || /^(?:[a-z][a-z0-9+.-]*:|#|\/)/i.test(target)) return raw;
-    if (target.startsWith('@')) return raw;
-    if (target.startsWith('{') || target.startsWith('[')) return raw;
-
-    const sourceDir = path.posix.dirname(sourceFilePath);
-    const normalized = path.posix.normalize(path.posix.join(sourceDir === '.' ? '' : sourceDir, target)).replace(/^\.\/+/, '');
-    return `${match[1]}${normalized}${match[3]}`;
-}
-
-function rewriteMarkdownLinkTargetsForExport(segment, sourceFilePath, mode: ExportLinkTargetMode = 'root') {
-    if (mode === 'preserve') return segment;
-    return segment.replace(/(\[[^\]\n]*\]\()([^\)\n]+)(\))/g, (_match, prefix, target, suffix) => {
-        return `${prefix}${normalizeExportLinkTarget(target, sourceFilePath)}${suffix}`;
-    });
-}
-
 function compileFormalMarkdownContent(content, sourceFilePath, state, options: { linkTargetMode?: ExportLinkTargetMode } = {}) {
     const lines = String(content || '').split(/\r?\n/);
+    const literalLines = literalMarkdownMask(String(content || '')).split(/\r?\n/);
     const codeFence = new MarkdownFence();
     const linkTargetMode = options.linkTargetMode || 'root';
 
-    return lines.map(line => {
-        if (codeFence.consume(line)) return line;
+    const compiled = lines.map((line, index) => {
+        if (codeFence.consume(line) || (line.trim() && !literalLines[index]?.trim())) return line;
 
         const markerCompiled = compileFormalMarkerLine(staticFigureMarkdown(line), state);
-        if (linkTargetMode !== 'preserve' && /^\s*\[[^\]]+\]:\s*/.test(markerCompiled)) {
-            return markerCompiled.replace(/^(\s*\[[^\]]+\]:\s*)(.+)$/, (_match, prefix, target) => `${prefix}${normalizeExportLinkTarget(target, sourceFilePath)}`);
-        }
         return splitProtectedInlineSegments(markerCompiled).map(part => {
             if (part.kind === 'code') return part.text;
-            if (part.kind === 'link') return rewriteMarkdownLinkTargetsForExport(part.text, sourceFilePath, linkTargetMode);
-            return rewriteFormalRefsForExport(part.text, sourceFilePath, state);
+            return part.kind === 'link' ? part.text : rewriteFormalRefsForExport(part.text, sourceFilePath, state);
         }).join('');
     }).join('\n');
-}
-
-async function compileFormalMarkdownForFiles(files, state, options: { linkTargetMode?: ExportLinkTargetMode } = {}) {
-    const chunks = [];
-    for (const filePath of files) {
-        const relative = relativePath(filePath);
-        const content = await fs.readFile(filePath, 'utf8');
-        chunks.push(compileFormalMarkdownContent(content, relative, state, options).trimEnd());
-    }
-    return `${chunks.filter(Boolean).join('\n\n\\pagebreak\n\n')}\n`;
+    const normalized = normalizeDisplayMath(compiled, sourceFilePath);
+    return linkTargetMode === 'preserve' ? normalized : rebaseMarkdownResources(normalized, sourceFilePath);
 }
 
 function sortExportFiles(files, state) {
@@ -983,11 +958,33 @@ function simpleTitlePageHeader(options) {
     const date = latexLine(options.date, options.dateSize);
     const version = options.showVersionOnCover ? latexLine(options.releaseVersion, options.dateSize) : '';
     const authorBlock = [author, date, version].filter(Boolean).join('\\vspace{0.8em}');
-    const image = options.coverImage ? `\\includegraphics[width=0.82\\textwidth,height=0.38\\textheight,keepaspectratio]{\\detokenize{${options.coverImage}}}\\par\\vspace{1.5em}` : '';
+    // Measure both text blocks so large central artwork leaves room for longer titles and author lists.
+    if (options.coverImage) return [
+        '\\newsavebox{\\markdownFormalCoverTitle}\\newsavebox{\\markdownFormalCoverFooter}',
+        '\\newlength{\\markdownFormalCoverTextZone}\\newlength{\\markdownFormalCoverImageHeight}',
+        '\\renewcommand{\\maketitle}{',
+        '\\begin{titlepage}\\thispagestyle{empty}\\noindent',
+        '\\vbox to\\textheight{\\parskip=0pt\\parindent=0pt',
+        '\\setbox\\markdownFormalCoverTitle=\\vbox{\\hsize=\\textwidth\\centering\\vspace*{0.04\\textheight}',
+        title,
+        subtitle ? `\\vspace{1.2em}${subtitle}` : '',
+        '\\vskip0pt}',
+        `\\setbox\\markdownFormalCoverFooter=\\vbox{\\hsize=\\textwidth\\centering${authorBlock}\\vskip0pt}`,
+        '\\setlength{\\markdownFormalCoverTextZone}{\\ht\\markdownFormalCoverTitle}',
+        '\\ifdim\\ht\\markdownFormalCoverFooter>\\markdownFormalCoverTextZone\\setlength{\\markdownFormalCoverTextZone}{\\ht\\markdownFormalCoverFooter}\\fi',
+        '\\setlength{\\markdownFormalCoverImageHeight}{\\dimexpr\\textheight-2\\markdownFormalCoverTextZone-2em\\relax}',
+        '\\ifdim\\markdownFormalCoverImageHeight>0.58\\paperheight\\setlength{\\markdownFormalCoverImageHeight}{0.58\\paperheight}\\fi',
+        '\\ifdim\\markdownFormalCoverImageHeight<1pt\\PackageError{math-workspace}{Cover text leaves no room for the image}{Reduce cover text or font sizes.}\\fi',
+        '\\vbox to\\markdownFormalCoverTextZone{\\unvbox\\markdownFormalCoverTitle\\vfil}\\nointerlineskip\\vfill',
+        `\\hbox to\\textwidth{\\hss\\includegraphics[width=0.82\\paperwidth,height=\\markdownFormalCoverImageHeight,keepaspectratio]{\\detokenize{${options.coverImage}}}\\hss}`,
+        '\\vfill\\nointerlineskip',
+        '\\vbox to\\markdownFormalCoverTextZone{\\vfil\\unvbox\\markdownFormalCoverFooter\\vskip0pt}',
+        '}\\end{titlepage}',
+        '}'
+    ].filter(Boolean).join('');
     return [
         '\\renewcommand{\\maketitle}{',
-        `\\begin{titlepage}\\thispagestyle{empty}\\vspace*{${image ? '0.04' : '0.20'}\\textheight}\\begin{center}`,
-        image,
+        '\\begin{titlepage}\\thispagestyle{empty}\\vspace*{0.20\\textheight}\\begin{center}',
         title,
         subtitle ? `\\vspace{1.2em}${subtitle}` : '',
         authorBlock ? `\\vfill${authorBlock}` : '',
@@ -1006,11 +1003,11 @@ function publicationMetadataRows(options): Array<[string, string]> {
     const chinese = String(options.lang || '').toLowerCase().startsWith('zh');
     const labels = chinese ? {
         author: '作者', nativeName: '本名', aliases: '别名', affiliation: '机构', website: '作品网站', repository: '源码仓库', license: '许可协议',
-        version: '本版版本', tag: '发布标签', commit: '提交版本', doi: '本版 DOI', workDoi: '作品 DOI',
+        version: '本版版本', tag: '发布标签', commit: '提交版本', doi: '本版 DOI', workDoi: '作品 DOI（Concept DOI，所有版本）',
         doiNote: 'DOI 说明', citation: '推荐引用'
     } : {
         author: 'Author', nativeName: 'Native name', aliases: 'Also known as', affiliation: 'Affiliation', website: 'Website', repository: 'Repository', license: 'License',
-        version: 'Release version', tag: 'Release tag', commit: 'Commit', doi: 'DOI', workDoi: 'Work DOI',
+        version: 'Release version', tag: 'Release tag', commit: 'Commit', doi: 'DOI', workDoi: 'Work DOI (Concept DOI, all versions)',
         doiNote: 'DOI provenance', citation: 'Preferred citation'
     };
     const add = (label: string, value: string) => {
@@ -1070,7 +1067,7 @@ function frontMatterMarkdownWithSafeHeadings(content, includeHeadingsInToc) {
 function markdownToLatexSnippet(content, sourceLabel) {
     const result = spawnSync('pandoc', ['-f', 'markdown', '-t', 'latex'], {
         cwd: ROOT,
-        input: content,
+        input: noteMarkdownForPdf(content),
         encoding: 'utf8'
     });
 
@@ -1570,9 +1567,17 @@ async function exportMarkdown(args = []) {
     }
 
     const outputPath = path.resolve(ROOT, options.output);
-    const compiled = await compileFormalMarkdownForFiles(files, state);
-    await fs.mkdir(path.dirname(outputPath), { recursive: true });
-    await fs.writeFile(outputPath, compiled, 'utf8');
+    const documents = new Map<string, string>();
+    for (const file of files) {
+        const source = relativePath(file);
+        documents.set(source, compileFormalMarkdownContent(await fs.readFile(await publicationSafePath(ROOT, publicationRelativeInput(source)), 'utf8'), source, state, { linkTargetMode: 'preserve' }));
+    }
+    const resources = await collectResources(ROOT, documents);
+    const compiled = `${[...documents].map(([source, content]) => rebaseMarkdownResources(content, source).trimEnd()).filter(Boolean).join('\n\n\\pagebreak\n\n')}\n`;
+    const outputFiles = new Map(resources), name = path.basename(outputPath);
+    if (outputFiles.has(name)) throw new Error(`Markdown output conflicts with a resource: ${name}`);
+    outputFiles.set(name, Buffer.from(compiled));
+    await writeMarkdownExport(path.dirname(outputPath), outputFiles, [name], new Set(resources.keys()), files);
     console.log(`OK export-md: ${files.length} files -> ${relativePath(outputPath)}`);
     return outputPath;
 }
@@ -1595,8 +1600,8 @@ async function exportMarkdownSplit(args = []) {
         return '';
     }
 
-    const state = await scanWorkspace();
-    await writeArtifacts(state);
+    const state = await scanWorkspace({ readOnly: args.includes('--read-only') });
+    if (!args.includes('--read-only')) await writeArtifacts(state);
     const errors = state.issues.filter(issue => issue.severity === 'error');
     if (errors.length > 0) {
         printSummary('export-md-split', state);
@@ -1618,19 +1623,18 @@ async function exportMarkdownSplit(args = []) {
         return '';
     }
 
+    const documents = new Map<string, string>();
     for (const filePath of files) {
-        const relative = relativePath(filePath);
-        const outputPath = path.resolve(outputRoot, relative);
-        if (!isPathInside(outputRoot, outputPath)) {
-            console.error(`Refusing to export ${relative} outside output directory ${relativePath(outputRoot)}.`);
-            process.exitCode = 1;
-            return '';
-        }
-        const content = await fs.readFile(filePath, 'utf8');
-        const compiled = `${compileFormalMarkdownContent(content, relative, state, { linkTargetMode: 'preserve' }).trimEnd()}\n`;
-        await fs.mkdir(path.dirname(outputPath), { recursive: true });
-        await fs.writeFile(outputPath, compiled, 'utf8');
+        const relative = publicationRelativeInput(relativePath(filePath));
+        const content = await fs.readFile(await publicationSafePath(ROOT, relative), 'utf8');
+        documents.set(relative, `${compileFormalMarkdownContent(content, relative, state, { linkTargetMode: 'preserve' }).trimEnd()}\n`);
     }
+    const resources = await collectResources(ROOT, documents), outputFiles = new Map(resources);
+    for (const [name, content] of documents) {
+        if (outputFiles.has(name)) throw new Error(`Markdown output conflicts with a resource: ${name}`);
+        outputFiles.set(name, Buffer.from(content));
+    }
+    await writeMarkdownExport(outputRoot, outputFiles, [...documents.keys()], new Set(resources.keys()), files);
 
     console.log(`OK export-md-split: ${files.length} files -> ${relativePath(outputRoot)}`);
     return outputRoot;
@@ -1656,6 +1660,7 @@ function buildPandocPdfArgs(inputMarkdownPath, outputPdfPath, options) {
         options.titlePage ? 'classoption:titlepage' : '',
         titlePageHeader ? `header-includes:${titlePageHeader}` : '',
         options.toc && options.tocPageBreak ? `header-includes:${PDF_TOC_PAGEBREAK_HEADER}` : '',
+        ...(options.coverImage ? ['graphics:true'] : []),
         ...options.variables
     ].filter(Boolean);
 
@@ -1663,6 +1668,7 @@ function buildPandocPdfArgs(inputMarkdownPath, outputPdfPath, options) {
         relativePath(inputMarkdownPath),
         // Formal figure captions already carry their source numbering.
         '--from', 'markdown-implicit_figures',
+        '--resource-path', [path.dirname(inputMarkdownPath), ROOT].join(require('node:path').delimiter),
         '-o',
         relativePath(outputPdfPath),
         '--pdf-engine',
@@ -1698,21 +1704,21 @@ async function renderPdfFile(inputMarkdownPath, outputPdfPath, options) {
     }
     options.includeBeforeBodyPath = preparedInclude.path;
     let result;
-    let figureInput = '';
+    let layoutInput = '';
     try {
         const source = await fs.readFile(inputMarkdownPath, 'utf8');
-        const formatted = figureMarkdownForPdf(source);
+        const formatted = figureMarkdownForPdf(noteMarkdownForPdf(source));
         if (formatted !== source) {
-            figureInput = path.join(path.dirname(inputMarkdownPath), `.${path.basename(inputMarkdownPath)}.figures-${process.pid}-${Date.now()}.md`);
-            await fs.writeFile(figureInput, formatted, 'utf8');
+            layoutInput = path.join(path.dirname(inputMarkdownPath), `.${path.basename(inputMarkdownPath)}.layout-${process.pid}-${Date.now()}.md`);
+            await fs.writeFile(layoutInput, formatted, 'utf8');
         }
-        result = spawnSync('pandoc', buildPandocPdfArgs(figureInput || inputMarkdownPath, outputPdfPath, options), {
+        result = spawnSync('pandoc', buildPandocPdfArgs(layoutInput || inputMarkdownPath, outputPdfPath, options), {
             cwd: ROOT,
             encoding: 'utf8'
         });
     } finally {
         options.includeBeforeBodyPath = '';
-        if (figureInput) await fs.rm(figureInput, { force: true });
+        if (layoutInput) await fs.rm(layoutInput, { force: true });
         await preparedInclude.cleanup();
     }
 
@@ -2963,12 +2969,7 @@ async function serveReader(args: string[]): Promise<void> {
 async function openReader(args: string[]): Promise<void> {
     const options = parseReaderArgs(args, 'open');
     if (options.help) return;
-    const startPath = options.rootPath || ROOT;
-    const rootPath = await findMathWorkspaceRoot(startPath);
-    if (options.rootPath && !rootPath) {
-        throw new Error('No Math Workspace project was found at or above that path. Run `math-workspace init` first.');
-    }
-    await runReader({ rootPath, port: options.port });
+    await runReader({ rootPath: options.rootPath || ROOT, port: options.port });
 }
 
 function parseReaderMcpArgs(args: string[]): { rootPath?: string; port: number; help?: boolean } {

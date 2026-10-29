@@ -49,6 +49,7 @@ export interface ProjectEvidence {
         exitCode?: number | null;
         output?: string;
         inputFingerprint?: string;
+        reused?: boolean;
     };
     diagnostic?: string;
 }
@@ -160,6 +161,7 @@ export interface LeanReviewQueueResponse {
     projectToken: string;
     items: LeanReviewQueueItem[];
     counts: Record<string, number>;
+    firstObject?: LeanReviewResponse;
 }
 
 export interface LeanReviewSaveInput {

@@ -1,0 +1,101 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {createRequire} from 'node:module';
+import {build} from 'esbuild';
+import {readerToolbarHarness} from './reader-toolbar-menu.test.mjs';
+const require=createRequire(import.meta.url),repo=path.resolve(new URL('..',import.meta.url).pathname);
+
+export async function testReaderPlainMode(){
+    const temporary=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'reader-plain-mode-')));
+    const io=require('node:fs/promises'),child=require('node:child_process');
+    const originals={readFile:io.readFile,readdir:io.readdir,spawn:child.spawn};
+    const servers=[];let h;
+    try{
+        await build({entryPoints:[repo+'/src/reader/server.ts',repo+'/src/reader/open-target.ts',repo+'/src/reader/web/formal-renderer.ts'],
+            outdir:temporary+'/bundle',bundle:true,platform:'node',format:'cjs',outExtension:{'.js':'.cjs'},
+            alias:{'@math-workspace/core':repo+'/packages/core/src/formal-core.ts'},logLevel:'silent'});
+        const {startReaderServer}=require(temporary+'/bundle/server.cjs');
+        const {resolveReaderTarget}=require(temporary+'/bundle/open-target.cjs');
+        const renderer=require(temporary+'/bundle/web/formal-renderer.cjs');
+        const root=temporary+'/notes';await fs.mkdir(root+'/nested',{recursive:true});
+        const content=String.raw`# 7.3 Reading mathematics
+
+Theorem #h-1111111111111111: Keep @h-2222222222222222 as written.
+
+Inline $\alpha^2+\beta^2=1$ and \(x+y\).
+
+\[
+\begin{pmatrix}a&b\\c&d\end{pmatrix}x=y
+\]
+
+[Next](nested/next.md#reader-heading-0)
+
+![A local image](image.svg)
+
+<script>window.bad=true</script>
+`;
+        await fs.writeFile(root+'/notes.md',content);await fs.writeFile(root+'/neighbor.md','# Unread neighbor\n');
+        await fs.writeFile(root+'/nested/next.md','# Next\n\nDifferent document.\n');
+        await fs.writeFile(root+'/image.svg','<svg xmlns="http://www.w3.org/2000/svg"><text>Image</text></svg>');
+        await fs.writeFile(temporary+'/outside.md','# Outside\n');
+        await fs.symlink(temporary+'/outside.md',root+'/escape.md');await fs.symlink(temporary,root+'/escape-folder');
+        const opened=await resolveReaderTarget(root+'/notes.md');assert.equal(opened.mode,'reading');assert.equal(opened.rootPath,root);assert.equal(opened.pagePath,'notes.md');
+        const reads=[],directories=[];let processes=0;
+        io.readFile=async function(file,...args){if(String(file).startsWith(root+'/'))reads.push(String(file));return originals.readFile.call(this,file,...args);};
+        io.readdir=async function(file,...args){if(String(file).startsWith(root))directories.push(String(file));return originals.readdir.call(this,file,...args);};
+        child.spawn=function(...args){processes++;return originals.spawn.apply(this,args);};
+        const server=await startReaderServer({rootPath:root+'/notes.md',staticRoot:repo+'/out/reader',recentProjectsPath:temporary+'/recent.json',locationRegistryPath:temporary+'/instances.json'});servers.push(server);
+        const get=async(route,headers)=>fetch(server.url+route,{headers});
+        const state=await(await get('/api/state')).json(),headers={'x-math-workspace-token':state.requestToken,'x-math-workspace-project':state.projectId};
+        assert.equal(state.mode,'reading');assert.equal(state.available,true);assert.deepEqual(state.pages.map(p=>p.filePath),['notes.md']);assert.equal(state.pages[0].title,'7.3 Reading mathematics');
+        assert.equal(directories.length,0,'A selected file never starts recursive or sibling-directory discovery.');
+        assert(!reads.some(file=>file.endsWith('/neighbor.md')||file.endsWith('/next.md')),'Other manuscripts remain unread.');
+        const page=await(await get('/api/page?path=notes.md')).json();assert.equal(page.content,content);assert.deepEqual(page.labels,{});assert.deepEqual(page.symbols,[]);
+        for(const route of ['/api/lean','/api/lean-review','/api/lean-review/action','/api/lean-language/action','/api/lean-audit','/api/lean-assistance','/api/symbol-audit','/api/document-state','/api/document-history','/api/document-history/import','/api/publication','/api/publication/action','/api/archive','/api/archive/action','/api/create-page/plan','/api/definition','/api/graph','/api/project-analysis','/api/page-analysis','/api/file-changes','/api/page-before']){
+            assert.equal((await get(route,headers)).status,403,route);
+            assert.equal((await fetch(server.url+route,{method:'POST',headers:{...headers,'content-type':'application/json'},body:'{}'})).status,403,route+' POST');
+        }
+        assert.equal(processes,0,'Reading and rejected project actions do not start Lean, Git, publication or audit processes.');
+        assert.equal((await get('/api/reading/directory')).status,403);
+        const directory=await(await get('/api/reading/directory?path=',headers)).json();
+        assert(directory.entries.some(entry=>entry.path==='nested'&&entry.directory));assert(!directory.entries.some(entry=>entry.path.startsWith('escape')));
+        assert(!reads.some(file=>file.endsWith('/neighbor.md')),'Browsing reads names rather than every file.');
+        const next=await(await get('/api/page?path=nested%2Fnext.md')).json();assert.equal(next.page.title,'Next');
+        const search=await(await get('/api/search?q=Different&path=notes.md',headers)).json();assert.equal(search.hits.length,0,'Plain search is scoped to the displayed document.');
+        assert.equal((await get('/api/asset?path=image.svg')).status,200);
+        for(const input of ['../outside.md','escape.md','escape-folder/outside.md','.math-workspace/config.md'])assert.notEqual((await get('/api/page?path='+encodeURIComponent(input))).status,200,input);
+        assert.equal(await fs.readFile(root+'/notes.md','utf8'),content);await assert.rejects(fs.access(root+'/.math-workspace'));
+
+        const plain=renderer.createReadingRenderer(),rendered=renderer.renderReadingDocument(plain,content,{currentFilePath:'notes.md',labels:{},pages:state.pages,language:'en'});
+        assert.equal(rendered.formulas.length,3);assert(rendered.formulas.some(formula=>formula.latex.includes('pmatrix')));
+        assert.match(rendered.html,/>7\.3 Reading mathematics</);assert.match(rendered.html,/#h-1111111111111111/);assert.match(rendered.html,/@h-2222222222222222/);
+        assert.doesNotMatch(rendered.html,/class="formal-anchor|data-reader-lean-anchor|<script>/);assert.match(rendered.html,/data-reader-page="nested\/next.md"/);assert.match(rendered.html,/data-source-start-line/);
+
+        h=await readerToolbarHarness({renderer});h.app.readingMarkdown=plain;h.app.markdown=renderer.createFormalRenderer();h.app.currentPath='notes.md';
+        h.app.applyState({...state,language:'en'});h.app.page=page;h.app.renderArticle();h.app.updateDraftToolbarAvailability();
+        assert(h.app.pageTitle.textContent.includes('阅读模式')||h.app.pageTitle.textContent.includes('Reading mode'));
+        assert.equal(h.find('.reader-document-status'),null);assert.equal(h.find('#reader-lean-review').hidden,true);assert.equal(h.find('#reader-create-page').hidden,true);
+        assert.equal(h.find('[data-tool-menu="edition"]').hidden,true);assert.equal(h.find('[data-tool-menu="reference"]').hidden,true);
+        assert.equal(h.find('#reader-uncommitted').hidden,true);assert.notEqual(h.find('[data-panel="contents"]').hidden,true);
+        h.preferences.setLanguage('en');h.app.updateInterfaceLanguage();assert.match(h.app.pageTitle.textContent,/Reading mode/);assert.match(h.find('.reader-reading-browse').textContent,/Browse folder/);
+        h.app.applyState({...state,mode:'workspace'});assert.equal(h.find('#reader-lean-review').hidden,false);assert.equal(h.find('[data-tool-menu="edition"]').hidden,false);
+
+        io.readFile=originals.readFile;io.readdir=originals.readdir;child.spawn=originals.spawn;
+        const invalid=temporary+'/broken';await fs.mkdir(invalid+'/.math-workspace',{recursive:true});await fs.writeFile(invalid+'/.math-workspace/config.json','{broken');await fs.writeFile(invalid+'/README.md','# Recovery\n');
+        const target=await resolveReaderTarget(invalid);assert.equal(target.mode,'workspace');assert(target.configurationError);
+        const broken=await startReaderServer({rootPath:invalid,staticRoot:repo+'/out/reader',recentProjectsPath:temporary+'/broken-recent.json',locationRegistryPath:temporary+'/broken-instances.json'});servers.push(broken);
+        const problem=await(await fetch(broken.url+'/api/state')).json();assert.equal(problem.available,false);assert(problem.configurationError);
+        assert.equal((await fetch(broken.url+'/api/reading/only',{method:'POST'})).status,403);
+        const fallback=await(await fetch(broken.url+'/api/reading/only',{method:'POST',headers:{'x-math-workspace-token':problem.requestToken}})).json();
+        assert.equal(fallback.mode,'reading');assert.equal(fallback.available,true);assert.equal(await fs.readFile(invalid+'/.math-workspace/config.json','utf8'),'{broken');
+        await fs.writeFile(invalid+'/.math-workspace/config.json','{}');assert.equal((await resolveReaderTarget(invalid+'/README.md')).mode,'workspace');
+        console.log('Plain Reader: lazy single-file reads, unchanged Markdown/math, scoped browsing/search/assets, project-route rejection, retained workspace controls and explicit broken-config fallback passed.');
+    }finally{
+        io.readFile=originals.readFile;io.readdir=originals.readdir;child.spawn=originals.spawn;
+        h?.app.plainNavigation?.reset();h?.app.fullSearch?.dispose();h?.app.uncommitted?.dispose();h?.app.toolbarPanel?.dispose();h?.app.toolbarMenu?.dispose();h?.restore();
+        for(const server of servers)await server.close();await fs.rm(temporary,{recursive:true,force:true});
+    }
+}
+if(process.argv[1]&&path.resolve(process.argv[1])===new URL(import.meta.url).pathname)await testReaderPlainMode();

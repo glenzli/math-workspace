@@ -5,6 +5,8 @@ import { DEFAULT_LEAN_COVERAGE_TYPES } from '@math-workspace/core';
 import { version as runtimeVersion } from '../../package.json';
 import { canonical, relativeInput, safePath, sha256 } from './store';
 import { publicationZip } from './zip';
+import { normalizeLeanScopes, scopedLeanFiles } from './lean-package';
+import { validatePublicationMedia, publicResourcePath, assertPortablePaths } from './resources';
 import type { PublicationDeliveryProfile, PublicationDeliveryPlan, PublicationPlan, PublicationRepositoryTarget, PublicationArtifact } from './types';
 const fs = require('node:fs/promises');
 const childProcess = require('node:child_process');
@@ -12,10 +14,7 @@ const childProcess = require('node:child_process');
 const MAX_BYTES = 160 * 1024 * 1024;
 export const PUBLIC_ARTIFACTS: PublicationArtifact[] = ['publication.pdf', 'compiled.md', 'source.zip', 'verification.json', 'CITATION.cff', 'citation.json', 'release.json', 'checksums.sha256'];
 export function publicPath(value: string): string {
-    relativeInput(value);
-    if (value.split('/').some(part => ['.git', '.dev-mesh', '.codex', '.agents', '.lake', 'node_modules'].includes(part) || /^\.env(?:\.|$)/i.test(part))
-        || value.startsWith('.math-workspace/') || /\.(?:pem|key|p12|pfx)$/i.test(value)) throw new Error(`This file is not eligible for public delivery: ${value}`);
-    return value;
+    return publicResourcePath(value);
 }
 export function repositoryTarget(input: any): PublicationRepositoryTarget {
     if (!input || typeof input !== 'object') throw new Error('A repository publication target is required.');
@@ -43,7 +42,7 @@ export function normalizeDelivery(input: any): PublicationDeliveryProfile | unde
         if (!Array.isArray(value) || value.length > 1000 || value.some(item => typeof item !== 'string' || !item.trim() || item.length > 1000)) throw new Error('Invalid publication delivery selection.');
         return [...new Set<string>(value)];
     };
-    return { extraFiles: strings(input.extraFiles).map(publicPath), leanProjects: strings(input.leanProjects), ...(input.repository ? { repository: repositoryTarget(input.repository) } : {}) };
+    return { extraFiles: strings(input.extraFiles).map(publicPath), leanProjects: strings(input.leanProjects), ...(input.leanScopes === undefined ? {} : { leanScopes: normalizeLeanScopes(input.leanScopes) }), ...(input.repository ? { repository: repositoryTarget(input.repository) } : {}) };
 }
 
 /** Explicit public sources are distinct from the larger private numbering/render snapshot. */
@@ -101,13 +100,23 @@ export async function prepareDelivery(root: string, profile: any, config: any, c
         }
     };
     for (const project of projects.filter(item => selectedKeys.has(item.key))) {
-        const dependencies: string[] = []; await collect(project.root, dependencies);
+        const dependencies: string[] = [], scope = profile.delivery.leanScopes?.[project.key];
+        const scoped = scope ? await scopedLeanFiles(root, project.root, scope, publicPath) : undefined;
+        if (scoped) {
+            dependencies.push(...scoped.localDependencies);
+            for (const [name, bytes] of scoped.files) {
+                if (files.has(name)) { if (!files.get(name).equals(bytes)) throw new Error(`Conflicting Lean publication projection: ${name}`); continue; }
+                if (total + bytes.length > MAX_BYTES || files.size >= 10000) throw new Error('Public Lean sources exceed publication limits.');
+                total += bytes.length; files.set(name, bytes); roles.set(name, 'lean'); modes.set(name, 0o644);
+            }
+        } else await collect(project.root, dependencies);
         const toolchainPath = project.root ? `${project.root}/lean-toolchain` : 'lean-toolchain';
         const toolchain = files.get(toolchainPath).toString('utf8').trim();
         if (toolchain.includes('..') || !/^[A-Za-z0-9._/-]+:(?:v\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._-]+)?|nightly-\d{4}-\d{2}-\d{2}|[a-f0-9]{40,64})$/.test(toolchain)) throw new Error('Pin the Lean toolchain to an exact release, dated nightly or commit.');
         if (project.target && (/^\s*-/.test(project.target) || /[\u0000-\u001f]/.test(project.target))) throw new Error('A Lean publication target cannot be a command-line option.');
-        lean.push({ key: project.key, root: project.root || '.', toolchain, target: project.target, localDependencies: [...new Set(dependencies)].sort() });
+        lean.push({ key: project.key, root: project.root || '.', toolchain, target: scoped ? 'MathWorkspacePublication' : project.target, localDependencies: [...new Set(dependencies)].sort(), ...(scoped ? { modules: scoped.modules, externalImports: scoped.externalImports, derivedConfigSha256: scoped.derivedConfigSha256 } : {}) });
     }
+    assertPortablePaths(files.keys());
     const reserved = ['compiled.md', 'build-pdf.mjs', 'rebuild-lean.mjs', 'PUBLICATION.json', 'PUBLICATION-README.md', 'verification.json', 'CITATION.cff', 'release.json', 'SOURCE-CHECKSUMS.sha256'];
     if (reserved.some(name => files.has(name))) throw new Error('A public source path conflicts with a generated publication file.');
     const reviews = new LeanReviewService(), objects: any[] = [], builds = new Map<string, any>();
@@ -117,8 +126,8 @@ export async function prepareDelivery(root: string, profile: any, config: any, c
         if (!selectedKeys.size) { objects.push({ id, coverage: 'not-included', declarations: [], humanReview: 'unreviewed' }); continue; }
         try {
             const response = await reviews.get(root, id), evidence = response.evidence;
-            const declarations = evidence.declarations.filter(item => selectedKeys.has(item.projectKey)).map(item => ({ project: item.projectKey, name: item.qualifiedName, state: item.evidenceState, axioms: item.evidenceState === 'available' ? item.axioms : undefined }));
-            objects.push({ id, coverage: declarations.length ? 'anchored' : 'unanchored', declarations, humanReview: response.review.freshness, verdict: response.review.freshness === 'current' ? response.review.record?.verdict : undefined });
+            const declarations = evidence.declarations.filter(item => selectedKeys.has(item.projectKey) && (!lean.find(project => project.key === item.projectKey)?.modules || !!item.source?.filePath && files.has(item.source.filePath))).map(item => ({ project: item.projectKey, name: item.qualifiedName, state: item.evidenceState, axioms: item.evidenceState === 'available' ? item.axioms : undefined }));
+            objects.push({ id, coverage: declarations.length ? 'anchored' : 'unanchored', declarations, humanReview: declarations.length !== evidence.declarations.filter(item => selectedKeys.has(item.projectKey)).length ? 'scope-changed' : response.review.freshness, verdict: response.review.freshness === 'current' && declarations.length === evidence.declarations.filter(item => selectedKeys.has(item.projectKey)).length ? response.review.record?.verdict : undefined });
             for (const project of evidence.projects.filter(item => selectedKeys.has(item.projectKey))) builds.set(project.projectKey, { key: project.projectKey, inputFingerprint: project.inputFingerprint, toolchain: project.toolchain, target: project.target, state: project.build.state, finishedAt: project.build.finishedAt });
         } catch { objects.push({ id, coverage: 'unavailable', declarations: [], humanReview: 'unreviewed' }); }
     }
@@ -160,10 +169,14 @@ export async function writeDelivery(directory: string, frozen: string, plan: Pub
     const cleanEnv = `const env={...process.env};for(const key of ${JSON.stringify(credentialNames)})delete env[key];\n`;
     source.set('build-pdf.mjs', Buffer.from(`import {spawnSync} from 'node:child_process';\n${cleanEnv}const result=spawnSync(process.env.MATH_WORKSPACE_COMMAND||'math-workspace',${JSON.stringify(args)},{cwd:new URL('.',import.meta.url),stdio:'inherit',env});\nif(result.error)throw result.error;process.exit(result.status??1);\n`));
     const rebuild = `import {spawnSync} from 'node:child_process';\n${cleanEnv}const projects=${JSON.stringify(plan.delivery.lean)};\nfor(const p of projects){const r=spawnSync('elan',['run',p.toolchain,'lake','build',...(p.target?[p.target]:[])],{cwd:new URL(p.root.replace(/\\/$/,'')+'/',import.meta.url),stdio:'inherit',env});if(r.error)throw r.error;if(r.status!==0)process.exit(r.status??1);}\n`;
-    const identity = { schema: 'math-workspace.publication-source/v1', buildId, workId: plan.profile.workId, version: plan.profile.version, title: plan.profile.title, doi: plan.doi.versionDoi, selected: plan.selected.map(page => page.path), lean: plan.delivery.lean, source: plan.delivery.source, tools: { ...plan.tools, mathWorkspace: runtimeVersion },
+    const identity = { schema: 'math-workspace.publication-source/v1', buildId, workId: plan.profile.workId, version: plan.profile.version, title: plan.profile.title, doi: plan.doi.versionDoi, conceptDoi: plan.doi.conceptDoi, selected: plan.selected.map(page => page.path), lean: plan.delivery.lean, source: plan.delivery.source, tools: { ...plan.tools, mathWorkspace: runtimeVersion },
         numbering: 'compiled.md retains the reviewed edition numbering. Rebuild the PDF from compiled.md rather than rescanning a partial manuscript.' };
     source.set('PUBLICATION.json', Buffer.from(canonical(identity)));
-    const readme = Buffer.from(`# ${plan.profile.title} — ${plan.profile.version}\n\nPublic sources for this edition only. See PUBLICATION.json and checksums.sha256.\n\nPDF: install the Math Workspace CLI version recorded in PUBLICATION.json and the recorded Pandoc/TeX tools, then run node build-pdf.mjs. compiled.md retains this edition's numbering.\n\nLean: install the pinned toolchain deliberately, then run node rebuild-lean.mjs. Lake may fetch Git dependencies at the exact commits in lake-manifest.json. Local path dependencies are included. Build caches are omitted.\n\nverification.json reports saved build evidence, formal anchors and human review separately. Unverified, stale or missing evidence does not assert proof coverage or mathematical correctness.\n`);
+    const readme = Buffer.from(`# ${plan.profile.title} — ${plan.profile.version}\n\nPublic sources for this edition only. See PUBLICATION.json. The accompanying release checksums.sha256 authenticates the downloaded archive.\n\nPDF: install the Math Workspace CLI version recorded in PUBLICATION.json and the recorded Pandoc/TeX tools, then run node build-pdf.mjs. compiled.md retains this edition's numbering.\n\nLean: install the pinned toolchain deliberately, then run node rebuild-lean.mjs. Lake may fetch Git dependencies at the exact commits in lake-manifest.json. Local path dependencies are included. Build caches are omitted.\n\nverification.json reports saved build evidence, formal anchors and human review separately. Unverified, stale or missing evidence does not assert proof coverage or mathematical correctness.\n`);
+    validatePublicationMedia(source, [...source.keys()].filter(name => /\.md$/i.test(name) && !name.startsWith('.math-workspace/')));
+    validatePublicationMedia(source, ['compiled.md'], { normalizedMath: true });
+    const fragments = [...source.keys()].filter(name => /^\.math-workspace\/publication-front-\d+\.md$/.test(name));
+    validatePublicationMedia(source, fragments, { normalizedMath: true, contexts: new Map(fragments.map(name => [name, 'front.md'])) });
     source.set('PUBLICATION-README.md', readme); if (!source.has('README.md')) source.set('README.md', readme);
     source.set('rebuild-lean.mjs', Buffer.from(rebuild));
     const result: PublicationArtifact[] = ['source.zip', 'verification.json', 'CITATION.cff'];
@@ -173,7 +186,8 @@ export async function writeDelivery(directory: string, frozen: string, plan: Pub
     await fs.writeFile(path.join(directory, 'verification.json'), canonical(plan.delivery.report), { flag: 'wx' });
     const q = (value: any) => JSON.stringify(String(value || ''));
     const citation = `cff-version: 1.2.0\nmessage: ${q(plan.profile.preferredCitation || 'Please cite this edition.')}\ntype: dataset\ntitle: ${q(plan.profile.title)}\nversion: ${q(plan.profile.version)}\ndate-released: ${q(plan.profile.publicationDate || createdAt.slice(0, 10))}\nauthors:\n${(plan.profile.authors || []).map(author => `  - name: ${q(author.name)}${author.orcid ? `\n    orcid: ${q(author.orcid.startsWith('http') ? author.orcid : 'https://orcid.org/' + author.orcid)}` : ''}`).join('\n')}\n${plan.doi.versionDoi ? `doi: ${q(plan.doi.versionDoi)}\n` : ''}${plan.profile.license ? `license: ${q(/^cc[-0]/i.test(plan.profile.license) ? plan.profile.license.toUpperCase() : plan.profile.license)}\n` : ''}`;
+    const conceptIdentifier = plan.doi.conceptDoi ? `identifiers:\n  - type: doi\n    value: ${q(plan.doi.conceptDoi)}\n` : '';
     const preferred = `preferred-citation:\n  type: book\n  title: ${q(plan.profile.title)}\n  authors:\n${(plan.profile.authors || []).map(author => `    - name: ${q(author.name)}${author.orcid ? `\n      orcid: ${q(author.orcid.startsWith('http') ? author.orcid : 'https://orcid.org/' + author.orcid)}` : ''}`).join('\n')}\n  year: ${q((plan.profile.publicationDate || createdAt).slice(0, 4))}\n${plan.doi.versionDoi ? `  doi: ${q(plan.doi.versionDoi)}\n` : ''}`;
-    await fs.writeFile(path.join(directory, 'CITATION.cff'), citation + preferred, { flag: 'wx' });
+    await fs.writeFile(path.join(directory, 'CITATION.cff'), citation + conceptIdentifier + preferred, { flag: 'wx' });
     return result;
 }

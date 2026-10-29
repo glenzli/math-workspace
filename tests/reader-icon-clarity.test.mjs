@@ -75,6 +75,7 @@ async function harness() {
             require: value => modules[value] || {}, setTimeout: () => 1, clearTimeout() {} }); modules[name] = exports; return exports;
     }
     const icons = await load('src/reader/web/reader-icons.ts', './reader-icons');
+    await load('src/reader/web/reader-publication-status.ts', './reader-publication-status');
     const { ReaderTooltip } = await load('src/reader/web/reader-tooltip.ts', './reader-tooltip');
     await load('src/reader/web/reader-popover.ts', './reader-popover');
     const { ReaderToolbarMenu } = await load('src/reader/web/reader-toolbar-menu.ts', './reader-toolbar-menu');
@@ -112,14 +113,13 @@ function documentStageContract(h) {
                     assert.equal(header.querySelector('.reader-document-stage-label').textContent, words[key], 'Milestones and later changes cannot replace the base stage name.');
                     assert.deepEqual(iconShape(header), iconShape(expectedIcon)); assert.deepEqual(iconShape(sidebar), iconShape(expectedIcon));
                     assert.equal(sidebar.textContent, ''); assert.equal(sidebar.getAttribute('aria-hidden'), 'true'); assert.ok(sidebar.classList.contains('is-compact'));
-                    const expected = [words[key], checkpoint?.label, checkpoint && changedSinceCheckpoint ? words.documentStageChanged : ''].filter(Boolean).join(' · ');
+                    const expected = words[key];
                     assert.equal(h.documentStatusText(page, language), expected);
                     assert.equal(header.dataset.readerTooltip, sidebar.dataset.readerTooltip); assert.equal(header.getAttribute('aria-label'), header.dataset.readerTooltip);
                     assert.equal(header.dataset.readerTooltip.split(words[key]).length - 1, 1, 'Stage wording appears once in hover/ARIA details.');
                     assert.equal(header.getAttribute('title'), null); assert.equal(header.dataset.tooltip, undefined, 'Header status uses the viewport tooltip.');
-                    assert.equal(!!header.querySelector('.reader-document-changed'), !!checkpoint && changedSinceCheckpoint);
-                    assert.equal(!!header.querySelector('.reader-document-checkpoint'), !!checkpoint);
-                    if (checkpoint) assert.equal(header.querySelector('.reader-document-checkpoint').textContent, '· ' + checkpoint.label);
+                    assert.equal(header.querySelector('.reader-document-changed'), null);
+                    assert.equal(header.querySelector('.reader-document-checkpoint'), null, 'Manual history is retained in details, not presented as a published version.');
                     assert.equal(header.querySelector('careful'), null, 'User milestone labels remain plain text.');
                 }
             }
@@ -138,7 +138,7 @@ function documentStageContract(h) {
         const flag = new Element('span'); flag.append(h.icons.readerIcon('stage-checkpoint'));
         assert.equal(header.querySelector('.reader-document-stage-label').textContent, words.documentStageUnset);
         assert.deepEqual(iconShape(header), iconShape(flag)); assert.deepEqual(iconShape(sidebar), iconShape(flag));
-        assert.equal(h.documentStatusText(checkpointOnly, language), `${words.documentStageUnset} · v1 · ${words.documentStageChanged}`);
+        assert.equal(h.documentStatusText(checkpointOnly, language), words.documentStageUnset);
         assert.equal(header.dataset.readerTooltip.includes(words.documentStageDraft), false); assert.equal(header.dataset.readerTooltip.includes(words.documentStageStable), false);
         const exploratory = { ...checkpointOnly, documentMode: 'draft', lifecycle: { ...checkpointOnly.lifecycle, stage: 'stable' } };
         assert.equal(h.documentStatusBadge(exploratory, language), undefined); assert.equal(h.documentStatusBadge(exploratory, language, true), undefined);

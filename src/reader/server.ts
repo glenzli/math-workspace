@@ -18,7 +18,12 @@ import {
 import { projectReaderDependencyMarkers } from './dependency-markers';
 import { ReaderProjectRegistry } from './projects';
 import { ReaderWorkspace, type WorkspaceSnapshot } from './workspace';
-import { updateDocumentState, type DocumentLifecycleUpdate } from './document-state';
+import { PlainReaderSource } from './plain-reader';
+import { resolveReaderTarget, type ReaderOpenTarget } from './open-target';
+import { isReadingMode, readingRouteAllowed } from './mode';
+import { readDocumentState, updateDocumentState, type DocumentLifecycleUpdate } from './document-state';
+import { documentHash, documentSafePath, readDocumentSnapshot } from './document-history';
+import { documentHistorySources, readDocumentHistorySource, documentHistoryHunks } from './document-history-sources';
 import { ArchiveReaderApi } from '../archive/reader-api';
 import { PublicationReaderApi, PublicationReaderError } from '../publication/reader-api';
 import { readPublicationPdfRuntime, PublicationPdfRuntimeError } from '../publication/pdf-runtime';
@@ -75,6 +80,7 @@ const MIME_TYPES: Record<string, string> = {
 
 export interface FormalReaderServerOptions {
     rootPath?: string;
+    initialPagePath?: string;
     port?: number;
     staticRoot?: string;
     recentProjectsPath?: string;
@@ -215,8 +221,10 @@ function stateProjection(snapshot: WorkspaceSnapshot, rootPath: string): Record<
         refreshedAt: snapshot.refreshedAt,
         rootName: path.basename(rootPath),
         projectId: createHash('sha256').update(rootPath).digest('hex'),
+        mode: snapshot.state.mode || 'workspace',
+        initialPagePath: snapshot.state.initialPagePath,
         language: snapshot.state.config?.language || 'zh',
-        pages: pages.map((page: PageData) => decoratePage(page, snapshot.state.config, snapshot.state.documentState?.lifecycles?.[page.filePath])),
+        pages: isReadingMode(snapshot.state) ? pages : pages.map((page: PageData) => decoratePage(page, snapshot.state.config, snapshot.state.documentState?.lifecycles?.[page.filePath])),
         definitions: definitions.map(definitionSummary),
         issues: snapshot.state.issues || [],
         dependencySummary: snapshot.state.dependencyGraph?.summary || {},
@@ -228,10 +236,11 @@ function stateProjection(snapshot: WorkspaceSnapshot, rootPath: string): Record<
 }
 
 async function readerStateProjection(
-    workspace: ReaderWorkspace | undefined,
+    workspace: ReaderWorkspace | PlainReaderSource | undefined,
     rootPath: string | undefined,
     projects: ReaderProjectRegistry,
-    requestToken: string
+    requestToken: string,
+    configurationError?: string
 ): Promise<Record<string, unknown>> {
     if (workspace && rootPath) {
         return {
@@ -252,6 +261,7 @@ async function readerStateProjection(
         dependencySummary: {},
         projectAnalysis: { schemaVersion: 1, sources: [], summary: {} },
         requestToken,
+        ...(configurationError ? { configurationError } : {}),
         recentProjects: await recentProjectsProjection(projects)
     };
 }
@@ -337,14 +347,13 @@ function documentStateInput(value: unknown): DocumentLifecycleUpdate {
     if (!filePath || filePath.startsWith('../') || filePath.includes('/../')) throw new Error('Document path is invalid.');
     const stage = record.stage;
     if (stage !== undefined && !['draft', 'revising', 'stable'].includes(stage as string)) throw new Error('Document stage is invalid.');
-    const checkpointLabel = record.checkpointLabel;
-    if (checkpointLabel !== undefined && typeof checkpointLabel !== 'string') throw new Error('Version label is invalid.');
+    if ('checkpointLabel' in record || 'checkpointId' in record) throw new Error('Milestones are created by successful publication. Use the publication workflow.');
     const clearCheckpoint = record.clearCheckpoint;
     if (clearCheckpoint !== undefined && typeof clearCheckpoint !== 'boolean') throw new Error('Checkpoint operation is invalid.');
     return {
         filePath,
         ...(stage !== undefined ? { stage: stage as DocumentLifecycleUpdate['stage'] } : {}),
-        ...(checkpointLabel !== undefined ? { checkpointLabel: checkpointLabel as string } : {}),
+        ...(typeof record.expectedContentHash === 'string' ? { expectedContentHash: record.expectedContentHash } : {}),
         ...(clearCheckpoint === true ? { clearCheckpoint: true } : {})
     };
 }
@@ -386,7 +395,7 @@ async function sendStaticFile(response: any, staticRoot: string, requestPath: st
     response.end(body);
 }
 
-async function sendWorkspaceAsset(response: any, workspace: ReaderWorkspace, requestedPath: string): Promise<void> {
+async function sendWorkspaceAsset(response: any, workspace: { rootPath: string }, requestedPath: string): Promise<void> {
     const absolutePath = resolveWorkspacePath(workspace.rootPath, requestedPath);
     if (!absolutePath || !(await pathExists(absolutePath))) {
         sendText(response, 404, 'Workspace asset not found.');
@@ -422,7 +431,9 @@ export async function startReaderServer(options: FormalReaderServerOptions): Pro
     const archiveApi = new ArchiveReaderApi();
     const publicationApi = new PublicationReaderApi();
     let rootPath: string | undefined;
-    let workspace: ReaderWorkspace | undefined;
+    let workspace: ReaderWorkspace | PlainReaderSource | undefined;
+    let configurationError: string | undefined;
+    let pendingTarget: ReaderOpenTarget | undefined;
     let unsubscribe = () => {};
     const eventResponses = new Set<any>();
     const bridgeToken = randomBytes(24).toString('hex');
@@ -446,14 +457,14 @@ export async function startReaderServer(options: FormalReaderServerOptions): Pro
     };
 
     const leanReview = new LeanReviewService((projectRoot, formalId) => {
-        if (rootPath === projectRoot) workspace?.notifyMetadataChange([`.math-workspace/lean-reviews/${formalId}.json`]);
+        if (rootPath === projectRoot && workspace instanceof ReaderWorkspace) workspace.notifyMetadataChange([`.math-workspace/lean-reviews/${formalId}.json`]);
     });
     const leanLanguage = new LeanLanguageService();
     const leanAudit = new LeanAuditService(leanReview, (projectRoot, formalId) => {
-        if (rootPath === projectRoot) workspace?.notifyMetadataChange([`.math-workspace/lean-audits/${formalId}.json`]);
+        if (rootPath === projectRoot && workspace instanceof ReaderWorkspace) workspace.notifyMetadataChange([`.math-workspace/lean-audits/${formalId}.json`]);
     });
     const leanAssistance = new LeanAssistanceService(leanReview, (projectRoot, formalId) => {
-        if (rootPath === projectRoot) workspace?.notifyMetadataChange([`.math-workspace/lean-assistance/${formalId}.json`]);
+        if (rootPath === projectRoot && workspace instanceof ReaderWorkspace) workspace.notifyMetadataChange([`.math-workspace/lean-assistance/${formalId}.json`]);
     });
 
     const syncReaderInstance = async (previousRoot?: string): Promise<void> => {
@@ -470,35 +481,48 @@ export async function startReaderServer(options: FormalReaderServerOptions): Pro
         }
     };
 
-    const activateProject = async (inputPath: string): Promise<void> => {
+    const activateProject = async (inputPath: string, readingOnly = false, initialPagePath?: string): Promise<void> => {
         projectChanging = true;
         try {
             const previousRoot = rootPath;
             if (rootPath) await symbolAudit.cancel(rootPath);
             if (rootPath) await leanLanguage.closeProject(rootPath);
-            const project = await projects.remember(inputPath);
-            const nextWorkspace = new ReaderWorkspace(project.rootPath, { deferLean: true });
-            await nextWorkspace.start();
+            const target = await resolveReaderTarget(inputPath, readingOnly);
+            if (initialPagePath) target.pagePath = initialPagePath;
+            let nextWorkspace: ReaderWorkspace | PlainReaderSource | undefined;
+            configurationError = target.configurationError;
+            if (!configurationError) {
+                nextWorkspace = target.mode === 'reading' ? new PlainReaderSource(target.rootPath, target.pagePath)
+                    : new ReaderWorkspace(target.rootPath, { deferLean: true });
+                try { await nextWorkspace.start(); }
+                catch (error) {
+                    await nextWorkspace.close();
+                    if (target.mode === 'reading') throw error;
+                    configurationError = error instanceof Error ? error.message : String(error); nextWorkspace = undefined;
+                }
+            }
+            if (nextWorkspace && target.mode === 'workspace') await projects.remember(target.rootPath);
+            pendingTarget = configurationError ? target : undefined;
             const previousWorkspace = workspace;
             const previousUnsubscribe = unsubscribe;
             workspace = nextWorkspace;
-            rootPath = project.rootPath;
-            unsubscribe = nextWorkspace.onChange(({ snapshot, changedPaths }) => broadcast(snapshot, changedPaths));
+            rootPath = target.rootPath;
+            unsubscribe = nextWorkspace?.onChange(({ snapshot, changedPaths }) => broadcast(snapshot, changedPaths)) || (() => {});
             previousUnsubscribe();
             await previousWorkspace?.close();
             await syncReaderInstance(previousRoot);
-            broadcast(nextWorkspace.current(), [], true);
+            broadcast(nextWorkspace?.current(), [], true);
         } finally { projectChanging = false; }
     };
 
-    if (options.rootPath) await activateProject(options.rootPath);
+    if (options.rootPath) await activateProject(options.rootPath, false, options.initialPagePath);
 
     const server = http.createServer(async (request: any, response: any) => {
         try {
             const url = new URL(request.url || '/', 'http://127.0.0.1');
 
             if (url.pathname.startsWith('/api/lean-') || url.pathname === '/api/publication' || url.pathname.startsWith('/api/publication/') || url.pathname === '/api/formula-runtime'
-                || url.pathname === '/api/create-page' || url.pathname.startsWith('/api/create-page/') || url.pathname === '/api/projects/recent/remove') {
+                || url.pathname.startsWith('/api/reading/') || url.pathname === '/api/create-page' || url.pathname.startsWith('/api/create-page/') || url.pathname === '/api/projects/recent/remove') {
                 if (projectChanging) { sendText(response, 409, 'The Reader is changing its bound project. Retry after it finishes.'); return; }
                 const origin = request.headers?.origin;
                 if (request.headers?.host !== new URL(serverUrl).host || (origin !== undefined && origin !== serverUrl)
@@ -510,8 +534,17 @@ export async function startReaderServer(options: FormalReaderServerOptions): Pro
             if (request.method === 'POST' && url.pathname === '/api/projects/pick') {
                 const selectedPath = await projects.choose();
                 if (selectedPath) await activateProject(selectedPath);
-                sendJson(response, 200, await readerStateProjection(workspace, rootPath, projects, requestToken));
+                sendJson(response, 200, await readerStateProjection(workspace, rootPath, projects, requestToken, configurationError));
                 return;
+            }
+
+            if (url.pathname === '/api/reading/only') {
+                if (request.method !== 'POST') { sendText(response, 405, 'Choosing reading mode uses POST.'); return; }
+                if (!requireRequestToken(request, response, requestToken)) return;
+                const target = pendingTarget;
+                if (!target) { sendText(response, 409, 'No configuration error is awaiting a reading-mode choice.'); return; }
+                await activateProject(target.rootPath, true, target.pagePath);
+                sendJson(response, 200, await readerStateProjection(workspace, rootPath, projects, requestToken, configurationError)); return;
             }
 
             if (request.method === 'POST' && url.pathname === '/api/projects/recent') {
@@ -529,7 +562,7 @@ export async function startReaderServer(options: FormalReaderServerOptions): Pro
                     return;
                 }
                 await activateProject(selectedProject.rootPath);
-                sendJson(response, 200, await readerStateProjection(workspace, rootPath, projects, requestToken));
+                sendJson(response, 200, await readerStateProjection(workspace, rootPath, projects, requestToken, configurationError));
                 return;
             }
 
@@ -552,7 +585,7 @@ export async function startReaderServer(options: FormalReaderServerOptions): Pro
                     sendText(response, 405, 'Math Workspace is read-only.');
                     return;
                 }
-                sendJson(response, 200, await readerStateProjection(workspace, rootPath, projects, requestToken));
+                sendJson(response, 200, await readerStateProjection(workspace, rootPath, projects, requestToken, configurationError));
                 return;
             }
 
@@ -588,6 +621,7 @@ export async function startReaderServer(options: FormalReaderServerOptions): Pro
                     sendText(response, 403, 'Reader location bridge token is missing or invalid.');
                     return;
                 }
+                if (pendingTarget) { sendJson(response, 200, { delivered: 0 }); return; }
                 if (!workspace || !rootPath) {
                     sendText(response, 409, 'Choose a Math Workspace project first.');
                     return;
@@ -596,6 +630,10 @@ export async function startReaderServer(options: FormalReaderServerOptions): Pro
                 const filePath = toPosix(typeof body?.filePath === 'string' ? body.filePath : '').replace(/^\/+/, '');
                 const line = body?.line === undefined ? undefined : Number(body.line);
                 const column = body?.column === undefined ? undefined : Number(body.column);
+                if (workspace instanceof PlainReaderSource) {
+                    const bound = workspace; await bound.loadPage(filePath);
+                    if (workspace !== bound || projectChanging) { sendText(response, 409, 'The reading folder changed.'); return; }
+                }
                 if (!workspace.current().state.pages.some((page: PageData) => page.filePath === filePath)) {
                     sendText(response, 404, 'Markdown page not found in the bound project.');
                     return;
@@ -619,6 +657,42 @@ export async function startReaderServer(options: FormalReaderServerOptions): Pro
                 return;
             }
             const snapshot = workspace.current();
+
+            // Deny every project route before it can read/create project metadata or start a tool.
+            if (workspace instanceof PlainReaderSource) {
+                if (url.pathname.startsWith('/api/') && !readingRouteAllowed(url.pathname)) {
+                    sendText(response, 403, 'Project operations are unavailable in reading mode.'); return;
+                }
+                if (url.pathname.startsWith('/api/') && request.method !== 'GET') {
+                    sendText(response, 405, 'Reading mode supports document reads only.'); return;
+                }
+                if (url.pathname === '/api/reading/directory') {
+                    if (!requireRequestToken(request, response, requestToken)) return;
+                    if (request.headers?.['x-math-workspace-project'] !== createHash('sha256').update(rootPath).digest('hex')) { sendText(response, 409, 'The reading folder changed.'); return; }
+                    const bound = workspace, entries = await bound.directory(url.searchParams.get('path') || '');
+                    if (workspace !== bound || projectChanging) { sendText(response, 409, 'The reading folder changed.'); return; }
+                    sendJson(response, 200, entries); return;
+                }
+                if (url.pathname === '/api/page') {
+                    const filePath = url.searchParams.get('path') || '';
+                    const bound = workspace, loaded = await bound.loadPage(filePath), content = loaded.documents.get(filePath)!;
+                    if (workspace !== bound || projectChanging) { sendText(response, 409, 'The reading folder changed.'); return; }
+                    sendJson(response, 200, { revision: loaded.revision, filePath, content, sourceHash: documentHash(content),
+                        page: loaded.state.pages.find((page: any) => page.filePath === filePath), readingPages: loaded.state.pages,
+                        labels: {}, dependencyMarkers: {}, symbols: [] }); return;
+                }
+                if (url.pathname === '/api/asset') {
+                    const filePath = url.searchParams.get('path') || '';
+                    if (!['.gif', '.jpeg', '.jpg', '.png', '.svg', '.webp'].includes(path.extname(filePath).toLowerCase())) { sendText(response, 403, 'Only local images are available.'); return; }
+                    const bound = workspace, absolute = await bound.safePath(filePath);
+                    if ((await fs.stat(absolute)).size > 8 * 1024 * 1024) { sendText(response, 413, 'The local image exceeds the reading limit.'); return; }
+                    const bytes = await fs.readFile(absolute);
+                    if (workspace !== bound || projectChanging) { sendText(response, 409, 'The reading folder changed.'); return; }
+                    response.writeHead(200, { 'content-type': mimeType(absolute), 'content-length': bytes.length,
+                        'cache-control': STATIC_CACHE_CONTROL, 'x-content-type-options': 'nosniff' }); response.end(bytes); return;
+                }
+                if (url.pathname === '/api/plugin-context') { sendJson(response, 200, { projectRoot: rootPath }); return; }
+            }
 
             if (url.pathname === '/api/create-page' || url.pathname.startsWith('/api/create-page/')) {
                 if (!requireRequestToken(request, response, requestToken)) return;
@@ -696,7 +770,7 @@ export async function startReaderServer(options: FormalReaderServerOptions): Pro
                 }
                 if (request.method === 'GET') {
                     if (url.pathname === '/api/lean-review') sendJson(response, 200, await leanReview.get(reviewRoot, url.searchParams.get('id')));
-                    else if (url.pathname === '/api/lean-review/queue') sendJson(response, 200, await leanReview.queue(reviewRoot, url.searchParams.get('filePath') || ''));
+                    else if (url.pathname === '/api/lean-review/queue') sendJson(response, 200, await leanReview.queue(reviewRoot, url.searchParams.get('filePath') || '', false, url.searchParams.get('includeFirst') === '1'));
                     else if (url.pathname === '/api/lean-review/definition') sendJson(response, 200, await leanReview.definition(reviewRoot,
                         url.searchParams.get('id'), url.searchParams.get('projectKey') || '', url.searchParams.get('name') || ''));
                     else if (url.pathname === '/api/lean-review/job') sendJson(response, 200, await leanReview.job(reviewRoot, url.searchParams.get('jobId') || ''));
@@ -762,6 +836,53 @@ export async function startReaderServer(options: FormalReaderServerOptions): Pro
                 return;
             }
 
+            if (url.pathname === '/api/document-history' || url.pathname === '/api/document-history/preview' || url.pathname === '/api/document-history/import') {
+                if (!requireRequestToken(request, response, requestToken)) return;
+                const boundRoot = rootPath, boundWorkspace = workspace;
+                if (request.headers?.['x-math-workspace-project'] !== createHash('sha256').update(boundRoot).digest('hex')) { sendText(response, 409, 'The history project changed.'); return; }
+                const importing = url.pathname.endsWith('/import');
+                if (request.method !== (importing ? 'POST' : 'GET')) { sendText(response, 405, 'History reads use GET; importing a snapshot uses POST.'); return; }
+                const body = importing ? await readJsonRequest(request, 8 * 1024) : undefined;
+                const filePath = importing ? body.filePath : url.searchParams.get('path') || '';
+                const content = snapshot.documents.get(filePath);
+                const page = snapshot.state.pages.find((item: any) => item.filePath === filePath);
+                if (content === undefined || !page || page.documentMode === 'draft') { sendText(response, 404, 'Formal manuscript page not found.'); return; }
+                const sourceHash = documentHash(content);
+                const current = async () => rootPath === boundRoot && workspace === boundWorkspace && !projectChanging
+                    && documentHash(await fs.readFile(await documentSafePath(boundRoot, filePath), 'utf8')) === sourceHash;
+                const history = (await readDocumentState(boundRoot, snapshot.state.config, snapshot.documents)).records[filePath]?.history || [];
+                if (url.pathname === '/api/document-history') {
+                    const discovered = await documentHistorySources(boundRoot, filePath);
+                    const items = new Map(discovered.sources.map(item => [item.id, { ...item, saved: false }]));
+                    for (const entry of history) {
+                        const available = await fs.stat(await documentSafePath(boundRoot, `.math-workspace/document-snapshots/${entry.contentHash}.md`)).then(stat => stat.isFile(), () => false);
+                        items.set(entry.id, { ...items.get(entry.id), ...entry, source: { ...items.get(entry.id)?.source, ...entry.source }, available: available || !!items.get(entry.id)?.available, saved: true } as any);
+                    }
+                    if (!await current()) { sendText(response, 409, 'The manuscript changed. Reload its history.'); return; }
+                    sendJson(response, 200, { filePath, sourceHash, items: [...items.values()].sort((a, b) => b.recordedAt.localeCompare(a.recordedAt)), warnings: discovered.warnings }); return;
+                }
+                const id = importing ? body.id : url.searchParams.get('id') || '';
+                if (typeof id !== 'string' || !/^[a-f0-9]{32}$/.test(id)) { sendText(response, 400, 'Invalid historical snapshot identity.'); return; }
+                const saved = history.find(item => item.id === id);
+                const savedContent = saved ? await readDocumentSnapshot(boundRoot, saved.contentHash) : undefined;
+                const prior = saved && savedContent !== undefined ? { entry: saved, content: savedContent } : await readDocumentHistorySource(boundRoot, filePath, id);
+                if (!await current() || importing && body.expectedContentHash !== sourceHash) { sendText(response, 409, 'The manuscript changed. Reload before choosing a baseline.'); return; }
+                if (importing) {
+                    if (prior.entry.kind !== 'publication') { sendText(response, 400, 'Only a published edition can restore a milestone. Git tags remain available for comparison.'); return; }
+                    const documentState = await updateDocumentState(boundRoot, snapshot.state.config, snapshot.documents,
+                        { filePath, expectedContentHash: sourceHash, milestone: prior });
+                    const refreshed = (boundWorkspace as ReaderWorkspace).applyDocumentState(documentState, [documentState.stateFile]);
+                    sendJson(response, 200, { documentState, state: stateProjection(refreshed, boundRoot) }); return;
+                }
+                const hunks = await documentHistoryHunks(prior.content, content);
+                const formalPaths = new Set(snapshot.state.pages.filter((item: any) => item.documentMode !== 'draft').map((item: any) => item.filePath));
+                const sources = [...snapshot.documents].filter(([name]) => formalPaths.has(name)).map(([name, source]) => ({ filePath: name, content: name === filePath ? prior.content : source }));
+                const priorState = scanFormalDocuments(sources, snapshot.state.config, snapshot.state.symbols, snapshot.state.definitions);
+                if (!await current()) { sendText(response, 409, 'The manuscript changed during comparison.'); return; }
+                sendJson(response, 200, { filePath, sourceHash, commit: id, status: 'ready', baseline: 'HEAD', content: prior.content, milestone: prior.entry, hunks,
+                    labels: labelsForContent({ ...snapshot, state: { ...snapshot.state, ...priorState } }, prior.content), pages: priorState.pages.map(item => decoratePage(item, snapshot.state.config)) }); return;
+            }
+
             if (url.pathname === '/api/document-state') {
                 if (!requireRequestToken(request, response, requestToken)) return;
                 if (request.method === 'GET') {
@@ -771,7 +892,7 @@ export async function startReaderServer(options: FormalReaderServerOptions): Pro
                 if (request.method === 'POST') {
                     const body = await readJsonRequest(request, 8 * 1024);
                     const documentState = await updateDocumentState(rootPath, snapshot.state.config, snapshot.documents, documentStateInput(body));
-                    const refreshed = workspace.applyDocumentState(documentState, [documentState.stateFile]);
+                    const refreshed = (workspace as ReaderWorkspace).applyDocumentState(documentState, [documentState.stateFile]);
                     sendJson(response, 200, { documentState, state: stateProjection(refreshed, rootPath) });
                     return;
                 }
@@ -831,7 +952,7 @@ export async function startReaderServer(options: FormalReaderServerOptions): Pro
                 }
                 const filePath = url.searchParams.get('path') || '';
                 if (!snapshot.documents.has(filePath)) { sendText(response, 404, 'Markdown page not found.'); return; }
-                const analyzed = await boundWorkspace.completeLeanAnalysis();
+                const analyzed = await (boundWorkspace as ReaderWorkspace).completeLeanAnalysis();
                 if (rootPath !== boundRoot || workspace !== boundWorkspace || projectChanging) {
                     sendText(response, 409, 'The page project changed. Refresh the Reader.'); return;
                 }
@@ -853,7 +974,10 @@ export async function startReaderServer(options: FormalReaderServerOptions): Pro
                 if (url.pathname === '/api/search') {
                     const query = url.searchParams.get('q') || '', mode = url.searchParams.get('mode') || 'all';
                     if (query.length > 240 || !['all', 'formula'].includes(mode)) { sendText(response, 400, 'Invalid search query.'); return; }
-                    const result = searchReaderDocuments(snapshot.documents, snapshot.state.pages || [], query, mode as 'all' | 'formula');
+                    const searchPath = workspace instanceof PlainReaderSource ? url.searchParams.get('path') : undefined;
+                    if (workspace instanceof PlainReaderSource && (!searchPath || !snapshot.documents.has(searchPath))) { sendText(response, 400, 'Choose an open document to search.'); return; }
+                    const documents = searchPath ? new Map([[searchPath, snapshot.documents.get(searchPath)!]]) : snapshot.documents;
+                    const result = searchReaderDocuments(documents, snapshot.state.pages || [], query, mode as 'all' | 'formula');
                     sendJson(response, 200, { ...result, revision: snapshot.revision }); return;
                 }
                 if (url.pathname === '/api/file-changes') {
@@ -945,7 +1069,7 @@ export async function startReaderServer(options: FormalReaderServerOptions): Pro
             if (url.pathname === '/api/lean') {
                 const id = url.searchParams.get('id') || '';
                 const boundRoot = rootPath, boundWorkspace = workspace;
-                const analyzed = await boundWorkspace.completeLeanAnalysis();
+                const analyzed = await (boundWorkspace as ReaderWorkspace).completeLeanAnalysis();
                 if (rootPath !== boundRoot || workspace !== boundWorkspace || projectChanging) {
                     sendText(response, 409, 'The Lean project changed. Refresh the Reader.'); return;
                 }

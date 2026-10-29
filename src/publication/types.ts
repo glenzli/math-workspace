@@ -44,10 +44,13 @@ export interface PublicationRepositoryTarget {
 export interface PublicationDeliveryProfile {
     extraFiles?: string[];
     leanProjects?: string[];
+    /** Optional module closure with explicitly approved workspace source paths. */
+    leanScopes?: Record<string, PublicationLeanScope>;
     repository?: PublicationRepositoryTarget;
 }
+export interface PublicationLeanScope { modules: string[]; allowedPaths: string[]; externalModules?: string[] }
 export interface PublicationDeliveryFile { path: string; sha256: string; bytes: number; mode: number; role: 'manuscript' | 'resource' | 'extra' | 'lean' }
-export interface PublicationLeanPackage { key: string; root: string; toolchain: string; target?: string; localDependencies: string[] }
+export interface PublicationLeanPackage { key: string; root: string; toolchain: string; target?: string; localDependencies: string[]; modules?: string[]; externalImports?: string[]; derivedConfigSha256?: string }
 export interface PublicationDeliveryPlan {
     files: PublicationDeliveryFile[];
     lean: PublicationLeanPackage[];
@@ -156,6 +159,7 @@ export interface PublicationStatus {
     credential: { tokenEnv: string; configured: boolean };
     verifications: PublicationVerification[];
     repositories?: PublicationRepositoryState[];
+    packageRebuilds?: PublicationPackageReceipt[];
     repositoryCredential?: { configured: boolean; tokenEnv?: string };
 }
 export interface PublicationVerificationCheck {
@@ -214,3 +218,22 @@ export interface PublicationServiceOptions {
     environment?: Record<string, string | undefined>;
     toolProbe?: (command: string) => PublicationTool | Promise<PublicationTool>;
 }
+
+export interface PublicationPackageRequest {
+    artifact: 'lean.zip' | 'source.zip'; manifestSha256: string; packageSha256: string;
+    allowDependencies?: boolean; timeoutMs?: number;
+}
+export interface PublicationPackageReceipt {
+    schema: 'math-workspace.publication-package-rebuild/v1';
+    id: string; profileId: string; buildId: string; manifestSha256: string;
+    artifact: 'lean.zip' | 'source.zip'; packageSha256: string;
+    state: 'running' | 'passed' | 'failed' | 'cancelled' | 'timed-out' | 'interrupted' | 'blocked';
+    startedAt: string; finishedAt?: string; runnerPid: number; workerPid?: number;
+    recoveredFromInterruptedProcess?: boolean; allowDependencies: boolean; detail?: string;
+    targets: Array<{ key: string; root: string; toolchain: string; target?: string }>;
+    locks: Array<{ path: string; sha256: string }>;
+    resolvedLocks?: Array<{ path: string; sha256: string }>;
+    results: Array<{ key: string; command: string[]; exitCode: number | null; signal?: string; output: string }>;
+}
+
+export interface PublicationPackageRunOptions { signal?: { readonly aborted: boolean; addEventListener(type: 'abort', callback: () => void, options?: { once?: boolean }): void; removeEventListener(type: 'abort', callback: () => void): void }; onProgress?: (message: string) => void }

@@ -3,12 +3,13 @@ import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 import { DEFAULT_LEAN_COVERAGE_TYPES, HASH_ID_RE } from '@math-workspace/core';
 import { loadWorkspaceSnapshot, type WorkspaceSnapshot } from '../reader/workspace';
-import { declarationReviewKey, evidenceFingerprint, formalReviewId, LeanReviewError, readReviewContext,
+import { FileHashCache, ValidatedReadCache } from '../reader/input-cache';
+import { declarationReviewKey, evidenceFingerprint, formalReviewId, inputFingerprint, LeanReviewError, readReviewContext,
     readReviewSourceLines, refreshReviewEvidence, reviewSafePath, reviewHash, validateReviewWorkspace,
     type ProjectInputs, type ReviewContext, type ReviewSourceInputs } from './lean-evidence';
 import { readReviewEvidenceCache, readReviewRecord, reviewSaveInput, saveReviewRecord, writeReviewEvidenceCache } from './lean-review-store';
 import type { DeclarationEvidence, LeanDefinitionResponse, LeanReviewEvidence, LeanReviewQueueItem,
-    LeanReviewResponse, ReviewChange, ReviewJob, ReviewRecord, SourceSnippet } from './lean-review';
+    LeanReviewResponse, ProjectEvidence, ReviewChange, ReviewJob, ReviewRecord, SourceSnippet } from './lean-review';
 
 const fileSystem = require('node:fs/promises');
 
@@ -106,6 +107,12 @@ interface ReviewReadBatch {
 export class LeanReviewService {
     private readonly jobs = new Map<string, ActiveJob>();
     private readonly preparingReads = new Map<string, Promise<ReviewReadBatch>>();
+    private readonly snapshots = new ValidatedReadCache<WorkspaceSnapshot>(value =>
+        Buffer.byteLength(JSON.stringify(value.state)) + [...value.documents.values()].reduce((n, text) => n + Buffer.byteLength(text), 0));
+    private readonly inputResults = new ValidatedReadCache<ProjectInputs>();
+    private readonly fileHashes = new FileHashCache();
+    private readonly builds = new ValidatedReadCache<ProjectEvidence['build']>(value => value.state === 'passed' ? 2048 : 65 * 1024 * 1024,
+        64 * 1024 * 1024, 2, 120000, 64 * 1024 * 1024);
     private closed = false;
     constructor(private readonly onChange?: (root: string, formalId: string) => void) {}
 
@@ -115,7 +122,7 @@ export class LeanReviewService {
         if (!pending) {
             pending = (async () => {
                 await validateReviewWorkspace(root);
-                return { root, snapshot: await loadWorkspaceSnapshot(root), projectInputs: new Map(),
+                return { root, snapshot: await this.snapshots.get(root, inputs => loadWorkspaceSnapshot(root, 1, { inputs })), projectInputs: new Map(),
                     compiledInputs: new Map(), sourceInputs: new Map(), objects: new Map() };
             })();
             this.preparingReads.set(root, pending);
@@ -131,8 +138,12 @@ export class LeanReviewService {
     private async readObject(batch: ReviewReadBatch, idInput: unknown): Promise<LeanReviewResponse> {
         const id = formalReviewId(idInput);
         if (!batch.objects.has(id)) batch.objects.set(id, (async () => {
+            const keys = new Set((batch.snapshot.state.leanIndex?.anchors?.[id]?.declarations || []).map(item => item.projectKey));
+            const projects = (batch.snapshot.state.leanIndex?.projects || []).filter(project => keys.has(project.key));
+            for (const project of projects) if (!batch.projectInputs.has(project.key)) batch.projectInputs.set(project.key,
+                this.inputResults.get(JSON.stringify([batch.root, project]), inputs => inputFingerprint(batch.root, project, inputs, this.fileHashes)));
             const context = await readReviewContext(batch.root, id, batch.snapshot, batch.projectInputs, true, batch.sourceInputs);
-            return this.response(context, batch.compiledInputs, batch.sourceInputs);
+            return this.response(context, batch.compiledInputs, batch.sourceInputs, this.fileHashes);
         })());
         const pending = batch.objects.get(id)!;
         try { return await pending; }
@@ -148,21 +159,21 @@ export class LeanReviewService {
         return this.readObject(await this.readBatch(root), id);
     }
 
-    private async response(context: ReviewContext, compiledInputs?: Map<string, Promise<string | undefined>>, sourceInputs?: ReviewSourceInputs): Promise<LeanReviewResponse> {
-        const [evidence, record] = await Promise.all([this.currentEvidence(context, compiledInputs, sourceInputs), readReviewRecord(context.root, context.id)]);
+    private async response(context: ReviewContext, compiledInputs?: Map<string, Promise<string | undefined>>, sourceInputs?: ReviewSourceInputs, hashes?: FileHashCache): Promise<LeanReviewResponse> {
+        const [evidence, record] = await Promise.all([this.currentEvidence(context, compiledInputs, sourceInputs, hashes), readReviewRecord(context.root, context.id)]);
         const active = [...this.jobs.values()].reverse().find(item => item.root === context.root && item.job.formalId === context.id);
         return { id: context.id, projectToken: reviewHash(context.root), formal: context.formal, evidence,
             review: reviewProjection(record, evidence), ...(active ? { job: { ...active.job } } : {}) };
     }
 
-    private async currentEvidence(context: ReviewContext, compiledInputs = new Map<string, Promise<string | undefined>>(), sourceInputs?: ReviewSourceInputs): Promise<LeanReviewEvidence> {
+    private async currentEvidence(context: ReviewContext, compiledInputs = new Map<string, Promise<string | undefined>>(), sourceInputs?: ReviewSourceInputs, hashes?: FileHashCache): Promise<LeanReviewEvidence> {
         const evidence = projectReviewEvidence(context, await readReviewEvidenceCache(context.root, context.id));
         for (const declaration of [...evidence.declarations, ...evidence.definitions]) {
             if (!declaration.compiledSource) continue;
             const compiled = declaration.compiledSource;
             if (!compiledInputs.has(compiled.filePath)) compiledInputs.set(compiled.filePath, (async () => {
                 const file = await reviewSafePath(context.root, compiled.filePath, true);
-                return file ? reviewHash(await fs.readFile(file)) : undefined;
+                return file ? hashes ? (await hashes.read(file)).hash : reviewHash(await fs.readFile(file)) : undefined;
             })());
             const current = await compiledInputs.get(compiled.filePath)!;
             if (current !== compiled.fingerprint) {
@@ -196,7 +207,7 @@ export class LeanReviewService {
         return evidence;
     }
 
-    async queue(rootInput: string, filePath: string, wholeProject = false): Promise<{ projectToken: string; items: LeanReviewQueueItem[]; counts: Record<string, number> }> {
+    async queue(rootInput: string, filePath: string, wholeProject = false, includeFirstObject = false): Promise<{ projectToken: string; items: LeanReviewQueueItem[]; counts: Record<string, number>; firstObject?: LeanReviewResponse }> {
         const batch = await this.readBatch(rootInput);
         const { root, snapshot } = batch;
         if (!wholeProject && !snapshot.state.pages.some((page: any) => page.filePath === filePath)) throw new LeanReviewError(404, 'Review queue requires a current Markdown page.');
@@ -211,8 +222,10 @@ export class LeanReviewService {
         if (ids.length > (wholeProject ? 3000 : 1000)) throw new LeanReviewError(413, wholeProject
             ? 'Project review overview is limited to 3000 objects; no partial completeness is claimed.' : 'Review queue is limited to 1000 objects in a chapter.');
         const items: LeanReviewQueueItem[] = [];
+        let firstObject: LeanReviewResponse | undefined;
         for (const id of ids) {
             const object = await this.readObject(batch, id);
+            if (includeFirstObject && (!firstObject || firstObject.review.freshness === 'current' && object.review.freshness !== 'current')) firstObject = object;
             const record = object.review.record;
             items.push({ ...object.formal, anchored: object.evidence.declarations.length > 0,
                 declarationCount: object.evidence.declarations.length, reviewFreshness: object.review.freshness, evidenceFingerprint: object.evidence.fingerprint,
@@ -220,7 +233,7 @@ export class LeanReviewService {
         }
         const counts = { total: items.length, unreviewed: 0, current: 0, stale: 0, unanchored: 0 };
         for (const item of items) { counts[item.reviewFreshness]++; if (!item.anchored) counts.unanchored++; }
-        return { projectToken: reviewHash(root), items, counts };
+        return { projectToken: reviewHash(root), items, counts, ...(firstObject ? { firstObject } : {}) };
     }
 
     async definition(root: string, id: unknown, projectKey: string, name: string): Promise<LeanDefinitionResponse> {
@@ -305,8 +318,21 @@ export class LeanReviewService {
             await lock.writeFile(JSON.stringify({ pid: process.pid, jobId: active.job.id }));
             if (active.cancelled) throw new Error('Review evidence refresh cancelled.');
             active.job.status = 'running';
+            const imports: Record<string, string[]> = {};
+            if (previous) for (const project of context.projectConfigs) {
+                if (!projectCurrent(context, previous, project.key)) continue;
+                const names = context.evidence.declarations.filter(item => item.projectKey === project.key).map(item => item.qualifiedName);
+                if (expansion?.projectKey === project.key) names.push(expansion.name);
+                const rows = names.map(name => [...previous.declarations, ...previous.definitions].find(item => item.projectKey === project.key && item.qualifiedName === name));
+                if (rows.length && rows.every(item => item?.evidenceState === 'available' && item.module)) imports[project.key] = [...new Set(rows.map(item => item!.module!))];
+            }
             const evidence = await refreshReviewEvidence(context, {
-                cancelled: () => active.cancelled, onProcess: child => { active.child = child; }, phase: phase => { active.job.phase = phase; }
+                cancelled: () => active.cancelled, onProcess: child => { active.child = child; }, phase: phase => { active.job.phase = phase; }, imports,
+                build: async (key, perform) => {
+                    let executed = false;
+                    const receipt = await this.builds.get(key, inputs => { executed = true; return perform(inputs); });
+                    return { ...receipt, reused: !executed };
+                }
             }, expansion);
             if (expansion && previous) {
                 for (const project of evidence.projects.filter(item => item.projectKey !== expansion.projectKey)) {
@@ -349,6 +375,7 @@ export class LeanReviewService {
 
     async close(): Promise<void> {
         this.closed = true;
+        this.snapshots.clear(); this.inputResults.clear(); this.fileHashes.clear(); this.builds.clear();
         for (const active of this.jobs.values()) if (['queued', 'running'].includes(active.job.status)) { active.cancelled = true; this.kill(active.child); }
         await Promise.all([...this.jobs.values()].map(active => active.promise));
     }

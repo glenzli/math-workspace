@@ -79,6 +79,13 @@ export async function testLeanFlowPerformance({ baseline = false } = {}) {
             await fs.writeFile(path.join(root, chapter), currentMarkdown.replace('For every n, n = n.', 'For every m, m = m.'));
             const displayed = await review.get(root, formalId(1));
             assert.match(displayed.evidence.statement.content, /every m/);
+            const beforeWarm = { sourceReads, markdownReads };
+            await review.get(root, formalId(2));
+            assert.equal(markdownReads, beforeWarm.markdownReads, 'An unchanged next object reuses the checked workspace snapshot.');
+            assert.ok(sourceReads - beforeWarm.sourceReads <= 1, 'An unchanged next object does not rehash the whole Lean project.');
+
+            // Force a cache miss without changing displayed content, then hold its actual read.
+            await fs.writeFile(path.join(root, chapter), currentMarkdown.replace('For every n, n = n.', 'For every m, m = m.'));
 
             // Hold one passive scan after it has read the old Markdown. A write admission
             // must bypass that in-flight batch rather than accepting its earlier evidence.

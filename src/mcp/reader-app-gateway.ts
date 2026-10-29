@@ -1,5 +1,4 @@
 import * as path from 'node:path';
-import { findMathWorkspaceRoot } from '../project-root';
 import { startReaderServer, type FormalReaderServer } from '../reader/server';
 
 const { fetch, AbortController, TextDecoder } = globalThis as any;
@@ -21,14 +20,14 @@ export class ReaderAppGateway {
 
     constructor(private readonly defaultRoot?: string) {}
 
-    async open(key: string, projectRoot?: string, launcher = false): Promise<{ ready: true }> {
+    async open(key: string, projectRoot?: string, launcher = false, pagePath?: string): Promise<{ ready: true }> {
         if (this.closed) throw new Error('Math Workspace panel is closed.');
         if (!/^[a-f0-9]{32}$/.test(key)) throw new Error('Invalid Reader view identity.');
         if (!this.views.has(key)) {
             let pending = this.creating.get(key);
             if (!pending) {
                 if (this.views.size + this.creating.size >= 16) throw new Error('Close an unused Math Workspace panel before opening another.');
-                pending = this.create(key, projectRoot, launcher);
+                pending = this.create(key, projectRoot, launcher, pagePath);
                 this.creating.set(key, pending);
             }
             try { await pending; }
@@ -37,11 +36,9 @@ export class ReaderAppGateway {
         return { ready: true };
     }
 
-    private async create(key: string, projectRoot?: string, launcher = false): Promise<ReaderView> {
+    private async create(key: string, projectRoot?: string, launcher = false, pagePath?: string): Promise<ReaderView> {
         const requested = projectRoot || (launcher ? undefined : this.defaultRoot);
-        const rootPath = requested ? await findMathWorkspaceRoot(path.resolve(requested)) : undefined;
-        if (projectRoot && !rootPath) throw new Error('Choose a prepared Math Workspace project.');
-        const reader = await startReaderServer({ rootPath });
+        const reader = await startReaderServer({ rootPath: requested ? path.resolve(requested) : undefined, initialPagePath: pagePath });
         if (this.closed) { await reader.close(); throw new Error('Math Workspace panel is closed.'); }
         const view: ReaderView = { reader, abort: new AbortController(), events: [], sequence: 0, listeners: new Set() };
         this.views.set(key, view);

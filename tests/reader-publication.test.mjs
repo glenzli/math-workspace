@@ -91,10 +91,10 @@ async function harness(language = 'en') {
         const value = { route, options, body: options.body ? JSON.parse(options.body) : undefined }; requests.push(value);
         assert.equal(options.headers['x-math-workspace-token'], context.token); assert.equal(options.headers['x-math-workspace-project'], context.project);
         if (override) { const result = override(value); if (result) return result; }
-        if (route === '/api/publication') return response({ pages: model.pages, profiles: model.profiles, metadata: model.metadata, defaultProfile: profile(), language, tools,
+        if (route === '/api/publication') return response({ pages: model.pages, profiles: model.profiles, metadata: model.metadata, defaultProfile: model.defaultProfile || profile(), language, tools,
             leanProjects: model.leanProjects || [], credentialStatus: [{ profileId: 'edition', environment: 'sandbox', tokenEnv: 'TEST_TOKEN', configured: model.credentialConfigured }], job: model.job });
-        if (route.startsWith('/api/publication/status')) return response({ profile: model.profiles[0], metadata: model.metadata, builds: model.builds, remote: model.remote, repositories: model.repositories || [], repositoryCredential: { configured: true }, credential: { configured: model.credentialConfigured }, verifications: model.verifications });
-        if (route.includes('/artifact?')) return response({ buildId: hash('b'), plan: currentPlan(model.frozenProfile || profile()), layout: [] });
+        if (route.startsWith('/api/publication/status')) return response({ profile: model.profiles[0], metadata: model.metadata, builds: model.builds, remote: model.remote, repositories: model.repositories || [], repositoryCredential: { configured: true }, credential: { configured: model.credentialConfigured }, verifications: model.verifications, packageRebuilds: model.packageRebuilds || [] });
+        if (route.includes('/artifact?')) return response({ buildId: hash('b'), plan: currentPlan(model.frozenProfile || profile()), artifacts: model.artifacts, layout: [] });
         if (route === '/api/publication/action') {
             let result;
             if (value.body.action === 'save') { result = { profile: value.body.profile, revision: model.profiles[0].revision + 1, updatedAt: '' }; model.profiles[0] = result; }
@@ -107,6 +107,7 @@ async function harness(language = 'en') {
             else if (value.body.action === 'review-upload') result = model.uploadPlan;
             else if (value.body.action === 'review-repository') result = model.repositoryPlan;
             else if (value.body.action === 'publish-repository') { result = { ...model.repositoryPlan, status: 'published', commit: hash('c') }; model.repositories = [result]; }
+            else if (value.body.action === 'validate-package') { result = { id:hash('e').slice(0,32), profileId:'edition', buildId:hash('b'), manifestSha256:hash('d'), packageSha256:hash('f'), state:'passed', startedAt:'2026-10-25T00:00:00Z', finishedAt:'2026-10-25T00:00:01Z', results:[] }; model.packageRebuilds = [result]; }
             else if (value.body.action === 'verify-repository') { result = { ...model.repositories[0], verification: { status: 'verified' } }; model.repositories = [result]; }
             else if (value.body.action === 'verify-published') {
                 result = { profileId: 'edition', buildId: hash('b'), pdfSha256: hash('a'), recordId: '123', environment: 'sandbox', status: 'pending', checkedAt: '2026-10-21T00:00:00Z', record: { status: 'passed' }, file: { status: 'passed' }, doi: { status: 'pending', httpStatus: 404 } };
@@ -137,11 +138,25 @@ const step = async (h, index) => { const nav = h.document.body.querySelector('.p
 const check = async (h, attribute) => { const control = h.document.body.querySelector('[' + attribute + ']'); assert.ok(control); control.checked = true; await control.emit('change'); await drain(); };
 
 export async function testPublicationUi() {
+    for (const locale of ['en','zh']) {
+        const cover=await harness(locale);cover.model.defaultProfile={...profile(),cover:{image:'assets/adopted.png'}};
+        await cover.reader.open();await step(cover,1);
+        const field=()=>cover.document.body.querySelector('[data-publication-cover-image]');assert.equal(field().value,'assets/adopted.png');
+        field().value='';await field().emit('input');await action(cover,locale==='en'?'Save publication plan':'保存出版计划').emit('click');await drain();
+        assert.equal(cover.requests.filter(r=>r.body?.action==='save').at(-1).body.profile.cover.image,'');
+        await action(cover,locale==='en'?'Use project cover':'沿用项目封面').emit('click');await drain();assert.equal(field().value,'assets/adopted.png');
+        field().value='assets/edition.png';await field().emit('input');await action(cover,locale==='en'?'Save publication plan':'保存出版计划').emit('click');await drain();
+        assert.equal(cover.requests.filter(r=>r.body?.action==='save').at(-1).body.profile.cover.image,'assets/edition.png');
+        await step(cover,3);assert.match(cover.document.body.textContent,locale==='en'?/Concept DOI.*exact version/:/Concept DOI.*确切版本/);
+        assert(!cover.requests.some(r=>['reserve','publish','upload','new-version'].includes(r.body?.action)));
+        cover.reader.close();
+    }
     for (const locale of ['en', 'zh']) {
         const h = await harness(locale), target = { provider: 'git', url: 'file:///tmp/publication-fixture.git', branch: 'main', tag: 'v1', directory: 'editions/v1' };
         h.model.profiles[0].profile.delivery = { extraFiles: [], leanProjects: ['formal'], repository: target };
         h.model.frozenProfile = structuredClone(h.model.profiles[0].profile);
         h.model.leanProjects = [{ key: 'formal', root: 'formal' }];
+        h.model.artifacts = { 'lean.zip': { sha256:hash('f') } };
         h.model.builds[0] = { ...edition(), manifestSha256: hash('d'), publicArtifacts: ['publication.pdf', 'source.zip', 'lean.zip', 'verification.json', 'release.json', 'checksums.sha256'] };
         h.model.deliveryPlan = { files: [{ path: 'book/01.md', bytes: 100 }, { path: 'formal/Formal.lean', bytes: 100 }], lean: [{ key: 'formal', root: 'formal' }], report: { projects: [{ key: 'formal', state: 'unverified' }] } };
         h.model.repositoryPlan = { profileId: 'edition', buildId: hash('b'), manifestSha256: hash('d'), fingerprint: hash('e'), target, files: [{ path: 'editions/v1/book/01.md', bytes: 100 }], alreadyPublished: false };
@@ -151,7 +166,31 @@ export async function testPublicationUi() {
         assert(lean?.checked); lean.checked = false; await lean.emit('change'); lean.checked = true; await lean.emit('change');
         await action(h, locale === 'en' ? 'Save publication plan' : '保存出版计划').emit('click'); await drain();
         assert.deepEqual(h.requests.filter(request => request.body?.action === 'save').at(-1).body.profile.delivery.leanProjects, ['formal']);
+        const scopeToggle = h.document.body.querySelectorAll('input').find(input => input.parent?.textContent.includes(locale === 'en' ? 'Limit publication to module dependencies · formal' : '按模块裁剪公开范围 · formal'));
+        scopeToggle.checked=true;await scopeToggle.emit('change');
+        for (const [prefix,text] of [[locale==='en'?'Entry modules':'入口模块','Formal.Main'],[locale==='en'?'Approved Lean':'批准公开','formal/Formal']]) { const field=h.document.body.querySelectorAll('textarea').find(input=>input.getAttribute('aria-label')?.startsWith(prefix));field.value=text;await field.emit('input'); }
+        await action(h,locale==='en'?'Save publication plan':'保存出版计划').emit('click');await drain();
+        assert.deepEqual(h.requests.filter(r=>r.body?.action==='save').at(-1).body.profile.delivery.leanScopes.formal.modules,['Formal.Main']);
         await step(h, 3);
+        const rebuild=()=>action(h,locale==='en'?'Validate package rebuild':'验证分发包复建');assert(rebuild().disabled);
+        const approve=h.document.body.querySelectorAll('input').find(input=>input.parent?.textContent.includes(locale==='en'?'I approve executing this frozen Lean package':'我同意在干净目录执行本版冻结 Lean 包'));approve.checked=true;await approve.emit('change');assert(!rebuild().disabled);
+        await rebuild().emit('click');await drain();
+        const rebuildRequest=h.requests.find(r=>r.body?.action==='validate-package').body;assert.equal(rebuildRequest.confirmedRebuild,true);assert.equal(rebuildRequest.allowDependencies,false);assert.equal(rebuildRequest.packageSha256,hash('f'));assert.equal(rebuildRequest.manifestSha256,hash('d'));
+        assert(h.document.body.textContent.includes(locale==='en'?'Package rebuild passed':'分发包复建通过'));
+        await action(h,locale==='en'?'Download rebuild receipt':'下载复建回执').emit('click');await drain();assert(h.document.downloads.some(a=>a.download.startsWith('package-rebuild-')));
+        const running={id:'package-running',action:'validate-package',state:'running',phase:'Rebuilding',profileId:'edition',buildId:hash('b'),manifestSha256:hash('d')};
+        h.model.job=running;
+        h.override(request=>{
+            if(request.body?.action==='validate-package')return response(running);
+            if(request.body?.action==='cancel-package-validation'){
+                const receipt={...h.model.packageRebuilds[0],state:'cancelled'};h.model.packageRebuilds.unshift(receipt);h.model.job={...running,state:'completed',result:receipt};return response(h.model.job);
+            }
+        });
+        const approveAgain=h.document.body.querySelectorAll('input').find(input=>input.parent?.textContent.includes(locale==='en'?'I approve executing this frozen Lean package':'我同意在干净目录执行本版冻结 Lean 包'));approveAgain.checked=true;await approveAgain.emit('change');
+        await rebuild().emit('click');await drain();await action(h,locale==='en'?'Cancel rebuild':'取消复建').emit('click');await drain();
+        assert.deepEqual(h.requests.find(request=>request.body?.action==='cancel-package-validation').body,{action:'cancel-package-validation',profileId:'edition',buildId:hash('b'),manifestSha256:hash('d')},'Cancellation uses the same body-only request contract as other actions.');
+        for(const [id,timer]of [...h.timers]){h.timers.delete(id);timer();}await drain();h.override(undefined);
+        assert(h.document.body.textContent.includes(locale==='en'?'Rebuild cancelled':'复建已取消'));
         assert(action(h, locale === 'en' ? 'Manuscript source package' : '书稿源码包').textContent.includes(locale === 'en' ? 'Manuscript source package' : '书稿源码包'), 'Multiple edition downloads remain distinguishable without hovering');
         await action(h, locale === 'en' ? 'Manuscript source package' : '书稿源码包').emit('click'); await drain();
         assert(h.document.downloads.some(anchor => anchor.download === 'source.zip'), 'Public download names must match the checksum manifest');
@@ -531,6 +570,8 @@ export class PublicationService {
  verifyPublished(id, buildId, request) { state.calls.push({ action: 'verify-published', root: this.root, id, buildId, request }); return Promise.resolve({ status: 'verified', profileId: id, buildId }); }
  reviewRepository(id, buildId, manifestSha256) { state.calls.push({ action: 'review-repository', root: this.root, id, buildId, manifestSha256 }); return Promise.resolve({ profileId: id, buildId, manifestSha256, fingerprint: 'repo-fingerprint', files: [] }); }
  publishRepository(id, buildId, review) { state.calls.push({ action: 'publish-repository', root: this.root, id, buildId, review }); return Promise.resolve({ status: 'published', profileId: id, buildId }); }
+ validatePackage(id, buildId, request) { state.calls.push({action:'validate-package',root:this.root,id,buildId,request});return new Promise(resolve=>state.releases.set('package:'+this.root,()=>resolve({state:'cancelled'}))); }
+ cancelPackageRebuild(id, buildId, manifestSha256) { state.calls.push({action:'cancel-package-validation',root:this.root,id,buildId,manifestSha256});state.releases.get('package:'+this.root)?.(); }
  verifyRepository(id, buildId, manifestSha256) { state.calls.push({ action: 'verify-repository', root: this.root, id, buildId, manifestSha256 }); return Promise.resolve({ verification: { status: 'verified' }, profileId: id, buildId }); }
  readArtifact(profileId, buildId, artifact) { state.calls.push({ action: 'artifact', root: this.root, profileId, buildId, artifact }); if (profileId !== 'edition' || buildId !== 'build-a') throw new Error('Unknown frozen edition'); return Promise.resolve({ bytes: Buffer.from('%PDF fixed fixture'), contentType: 'application/pdf', fileName: artifact }); }
 }`;
@@ -576,6 +617,13 @@ async function testPublicationHttp() {
         const verified = await post({ action: 'verify-published', profileId: 'edition', buildId: 'build-a', pdfSha256: 'pdf-sha', recordId: '123' });
         assert.equal(verified.status, 202); await drain();
         assert.deepEqual(globalThis.__publicationReaderFixture.calls.find(call => call.action === 'verify-published'), { action: 'verify-published', root: roots[0], id: 'edition', buildId: 'build-a', request: { pdfSha256: 'pdf-sha', recordId: '123' } });
+        assert.equal((await post({ action:'validate-package',profileId:'edition',buildId:'build-a' })).status,400);
+        const packageRequest={action:'validate-package',profileId:'edition',buildId:'build-a',artifact:'lean.zip',manifestSha256:'manifest-a',packageSha256:'package-a',confirmedRebuild:true};
+        const packageJob=await post(packageRequest);assert.equal(packageJob.status,202);await drain();
+        assert.deepEqual(globalThis.__publicationReaderFixture.calls.find(c=>c.action==='validate-package').request,{artifact:'lean.zip',manifestSha256:'manifest-a',packageSha256:'package-a',allowDependencies:false,timeoutMs:undefined});
+        assert.equal((await post({action:'cancel-package-validation',profileId:'edition',buildId:'different-build',manifestSha256:'manifest-a'})).status,400);
+        const cancelled=await post({action:'cancel-package-validation',profileId:'edition',buildId:'build-a',manifestSha256:'manifest-a'});assert.equal(cancelled.status,202);await drain();
+        assert(globalThis.__publicationReaderFixture.calls.some(c=>c.action==='cancel-package-validation'&&c.root===roots[0]));
         const jobResponse = await post({ action: 'build', profile: profile(), expectedFingerprint: 'f' }); assert.equal(jobResponse.status, 202); const job = await jobResponse.json();
         assert.equal(job.state, 'running'); assert.equal((await post({ action: 'save', profile: profile(), expectedRevision: 0 })).status, 409);
         const resumed = await (await fetch(server.url + '/api/publication', { headers })).json(); assert.equal(resumed.job.id, job.id);

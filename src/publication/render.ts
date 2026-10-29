@@ -3,6 +3,7 @@ import * as crypto from 'node:crypto';
 import { mergeConfig, scanFormalDocuments, shouldExcludeScanPath, formatPageHeading, formatPageReference, stripIgnoredMarkdown, toPosix, sortManuscriptPages, normalizeWorkMetadata, metadataDoi, projectMetadata } from '@math-workspace/core';
 import { resolvePublicationMetadata } from './metadata';
 import { resolvePublicationMatter, hasPublicationContinuedManuscript } from './matter';
+import { collectResources, normalizeDisplayMath, validatePublicationMedia } from './resources';
 import { normalizeDelivery, prepareDelivery, writeDelivery, PUBLIC_ARTIFACTS } from './delivery';
 import { version as runtimeVersion } from '../../package.json';
 import { PublicationStore, safePath, relativeInput, publicationId, canonical, sha256, atomicJson } from './store';
@@ -65,7 +66,7 @@ export function normalizeProfile(input: PublicationProfile): PublicationProfile 
         ...metadata, id: publicationId(input.id), workId: publicationId(input.workId), version, chapters, scope, delivery: normalizeDelivery(input.delivery),
         edition: optionalText(input.edition, 'edition', 300), publicationDate: optionalText(input.publicationDate, 'publication date', 100),
         releaseTag: optionalText(input.releaseTag, 'release tag', 300), releaseCommit: optionalText(input.releaseCommit, 'release commit', 300),
-        cover: { image: input.cover?.image ? relativeInput(input.cover.image) : undefined, showVersion: input.cover?.showVersion !== false },
+        cover: { image: input.cover?.image === '' ? '' : input.cover?.image === undefined ? undefined : relativeInput(input.cover.image), showVersion: input.cover?.showVersion !== false },
         frontMatter, backMatter,
         matter: input.matter ? { automatic: input.matter.automatic === true, exclude: [...new Set(list(input.matter.exclude, 'excluded matter', 10000).map(relativeInput))] } : undefined,
         toc: { enabled: input.toc?.enabled !== false, depth, title: optionalText(input.toc?.title, 'contents title', 500) },
@@ -131,22 +132,6 @@ async function readSnapshot(root: string): Promise<Snapshot> {
 }
 export async function publicationCatalog(root: string) { const snapshot = await readSnapshot(root); return { pages: snapshot.pages, language: snapshot.config.language === 'en' ? 'en-US' : 'zh-CN' }; }
 
-function resourceTargets(content: string): Array<{ target: string; image: boolean }> {
-    const targets: Array<{ target: string; image: boolean }> = [], definitions = new Map<string, string>();
-    const key = (value: string) => value.trim().replace(/\s+/g, ' ').toLowerCase();
-    for (const match of content.matchAll(/!?\[[^\]\n]*\]\(\s*(?:<([^>]+)>|([^\s)]+))/g)) if ((match[1] || match[2]) && (!/\.md(?:[?#]|$)/i.test(match[1] || match[2]))) targets.push({ target: match[1] || match[2], image: false });
-    for (const match of content.matchAll(/!\[[^\]\n]*\]\(\s*(?:<([^>]+)>|([^\s)]+))/g)) targets.push({ target: match[1] || match[2], image: true });
-    for (const match of content.matchAll(/^\s*\[([^\]]+)\]:\s*(?:<([^>]+)>|([^\s]+))/gm)) {
-        definitions.set(key(match[1]), match[2] || match[3]);
-        if (!/\.md(?:[?#]|$)/i.test(match[2] || match[3])) targets.push({ target: match[2] || match[3], image: false });
-    }
-    for (const match of content.matchAll(/!\[([^\]\n]*)\](?:\[([^\]\n]*)\])?/g)) {
-        if (content[match.index + match[0].length] === '(') continue;
-        const target = definitions.get(key(match[2] || match[1])); if (target) targets.push({ target, image: true });
-    }
-    for (const match of content.matchAll(/<img\b[^>]*\bsrc=["']([^"']+)["']/gi)) targets.push({ target: match[1], image: true });
-    return targets;
-}
 export async function makePublicationPlan(root: string, input: PublicationProfile, doiInput: PublicationDoiBinding | ((profile: PublicationProfile) => Promise<PublicationDoiBinding>), options: PublicationServiceOptions = {}): Promise<{ plan: PublicationPlan; snapshot: Snapshot }> {
     const profileOverrides = normalizeProfile(input), snapshot = await readSnapshot(root);
     const profile = normalizeProfile(resolvePublicationMatter(resolvePublicationMetadata(profileOverrides, snapshot.config), snapshot.pages)), selectedPaths = new Set(profile.chapters);
@@ -203,31 +188,11 @@ export async function makePublicationPlan(root: string, input: PublicationProfil
         const bytes = await fs.readFile(await safePath(root, name));
         snapshot.files.set(name, bytes); snapshot.inputs.push({ path: name, sha256: sha256(bytes), role });
     };
-    const scannedResources = new Set<string>();
     const addResources = async (content: string, source: string) => {
-        if (/\.md$/i.test(source)) content = stripIgnoredMarkdown(content);
-        for (const { target, image } of resourceTargets(content)) {
-            if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(target)) {
-                if (image && !target.startsWith('#')) throw new Error('Publication images must be local frozen resources.');
-                continue;
-            }
-            const clean = decodeURIComponent(target.split(/[?#]/)[0]);
-            if (path.posix.isAbsolute(clean)) throw new Error('Publication resources must stay inside the project.');
-            const name = toPosix(path.posix.normalize(path.posix.join(path.posix.dirname(source), clean)));
-            relativeInput(name); await addInput(name, 'asset');
-        }
-        for (const match of content.matchAll(/\\(includegraphics|input|include|bibliography|addbibresource)(?:\[[^\]]*\])?\{([^}]+)\}/g)) {
-            if (/[\\#$]/.test(match[2])) throw new Error('Publication resources must use explicit local paths; dynamic LaTeX resource paths cannot be frozen.');
-            let name = relativeInput(match[2]);
-            if (!path.extname(name)) {
-                const extensions = match[1] === 'includegraphics' ? ['.pdf', '.png', '.jpg', '.jpeg', '.svg'] : match[1] === 'bibliography' || match[1] === 'addbibresource' ? ['.bib'] : ['.tex'];
-                let resolved: string;
-                for (const extension of extensions) { try { await fs.access(await safePath(root, `${name}${extension}`)); resolved = `${name}${extension}`; break; } catch (error: any) { if (error.code !== 'ENOENT') throw error; } }
-                if (!resolved) throw new Error(`Publication resource is unavailable: ${name}`); name = resolved;
-            }
-            await addInput(name, 'asset');
-            if (/\.tex$/i.test(name) && !scannedResources.has(name)) { scannedResources.add(name); await addResources(snapshot.files.get(name).toString('utf8'), name); }
-        }
+        const resources = await collectResources(root, new Map([[source, content]]), { read: async name => {
+            await addInput(name, 'asset'); return snapshot.files.get(name);
+        } });
+        for (const name of resources.keys()) await addInput(name, 'asset');
     };
     for (const page of selected) {
         const content = snapshot.files.get(page.path).toString('utf8'); await addResources(content, page.path);
@@ -249,7 +214,11 @@ export async function makePublicationPlan(root: string, input: PublicationProfil
             if (!selectedPaths.has(name) && !matters.has(name)) externalReferences.push({ source: entry.file || `${role}-${index + 1}.md`, line: 0, target: name, kind: 'link' as const });
         }
     }
-    if (profile.cover.image) await addInput(profile.cover.image, 'asset');
+    if (profile.cover.image) {
+        const image = profile.cover.image;
+        if (!/\.(?:png|jpe?g|pdf)$/i.test(image)) throw new Error('Publication cover images must be PNG, JPEG or PDF files supported by the PDF engine.');
+        await addResources(`![Cover](<${image.split('/').map(part => encodeURIComponent(part)).join('/')}>)`, 'publication-cover.md');
+    }
     const english = (profile.language || snapshot.config.language).startsWith('en');
     const continuedNotice = { enabled: !hasPublicationContinuedManuscript(profile, snapshot.pages) && (profile.continued.enabled ?? (!!continuedFile || omitted.length > 0)), file: continuedFile?.file, title: continuedFile?.title || profile.continued.title || (english ? 'To be continued' : '未完待续'), text: continuedFile?.content ?? (profile.continued.text || (english ? 'This is a partial edition of a continuing work. Further chapters and revisions will appear in later versions of the same work.' : '本版为持续更新作品的部分内容。后续章节与修订将在同一作品的后续版本中继续发布。')) };
     const warnings = externalReferences.length ? [`${externalReferences.length} reference(s) point outside this edition; omitted pages are not added automatically.`] : [];
@@ -347,11 +316,15 @@ export async function renderPublication(store: PublicationStore, plan: Publicati
                     : `# ${notice.title} {.unnumbered .unlisted}\n\n${notice.text}`;
                 markdown += `\n\n\\clearpage\n\\markboth{}{}\n\n${content}\n`;
             }
+            markdown = normalizeDisplayMath(markdown, 'compiled.md');
+            const resourceFiles = new Map(plan.inputs.filter(input => input.role === 'asset').map(input => [input.path, snapshot.files.get(input.path)]));
+            resourceFiles.set('compiled.md', Buffer.from(markdown));
+            validatePublicationMedia(resourceFiles, ['compiled.md'], { normalizedMath: true });
             await fs.writeFile(markdownPath, markdown, 'utf8');
             const language = profile.language || (snapshot.config.language === 'en' ? 'en-US' : 'zh-CN');
             const defaultChineseClass = !profile.pdf.documentClass && language.toLowerCase().startsWith('zh');
             const documentClass = profile.pdf.documentClass || (defaultChineseClass ? 'ctexart' : undefined);
-            const args = ['render-pdf', '../compiled.md', '--out=../publication.pdf', '--no-project-pdf-defaults', '--title-page', '--metadata-page', '--toc-page-break', `--title=${profile.title}`, `--release-version=${profile.version}`, `--author=${profile.authors.map(author => author.name).join('; ')}`, `--pdf-engine=${profile.pdf.engine}`, `--paper=${profile.pdf.paper}`, `--margin=${profile.pdf.margin}`, `--lang=${language}`, `--toc-depth=${profile.toc.depth}`, `--toc-title=${profile.toc.title || (snapshot.config.language === 'en' ? 'Contents' : '目录')}`];
+            const args = ['render-pdf', '../compiled.md', '--out=../publication.pdf', '--no-project-pdf-defaults', '--title-page', '--cover-style=simple', '--metadata-page', '--toc-page-break', `--title=${profile.title}`, `--release-version=${profile.version}`, `--author=${profile.authors.map(author => author.name).join('; ')}`, `--pdf-engine=${profile.pdf.engine}`, `--paper=${profile.pdf.paper}`, `--margin=${profile.pdf.margin}`, `--lang=${language}`, `--toc-depth=${profile.toc.depth}`, `--toc-title=${profile.toc.title || (snapshot.config.language === 'en' ? 'Contents' : '目录')}`];
             args.push(`--authors-json=${JSON.stringify(profile.authors)}`);
             args.push(profile.toc.enabled ? '--toc' : '--no-toc', profile.cover.showVersion ? '--show-version-on-cover' : '--no-show-version-on-cover');
             if (profile.subtitle || profile.edition) args.push(`--subtitle=${[profile.subtitle, profile.edition].filter(Boolean).join(' · ')}`);
@@ -386,12 +359,15 @@ export async function renderPublication(store: PublicationStore, plan: Publicati
             }
             for (let index = 0; index < profile.frontMatter.length; index++) {
                 const entry = profile.frontMatter[index], name = `.math-workspace/publication-front-${index}.md`;
-                const normalized = await matterContent(entry, `front-${index}`);
+                const normalized = normalizeDisplayMath(await matterContent(entry, `front-${index}`), name);
+                const frontFiles = new Map(resourceFiles); frontFiles.set('front.md', Buffer.from(normalized));
+                validatePublicationMedia(frontFiles, ['front.md'], { normalizedMath: true });
                 await fs.writeFile(await safePath(frozen, name), normalized, 'utf8');
                 args.push(`--front-matter=${name}`); if (!entry.file && entry.title) args.push(`--front-matter-title=${entry.title}`); if (entry.includeInToc) args.push('--front-matter-toc');
             }
             progress.onProgress?.('Rendering cover, publication pages, contents, chapters, and conclusion');
             await invoke(args, { cwd: frozen, onProgress: progress.onProgress });
+            if ((await fs.readFile(markdownPath, 'utf8')) !== markdown) throw new Error('The compiled publication Markdown changed during rendering. This build was not saved.');
             const pdf = await fs.readFile(path.join(temporary, 'publication.pdf'));
             if (!pdf.subarray(0, 5).equals(Buffer.from('%PDF-'))) throw new Error('The PDF renderer did not produce a valid PDF file.');
             if ((await recheck().catch(() => null))?.fingerprint !== plan.fingerprint) throw new Error('Publication sources changed during PDF rendering. This build was not saved.');

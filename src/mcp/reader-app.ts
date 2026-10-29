@@ -1,7 +1,7 @@
 import * as path from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { findMathWorkspaceRoot } from '../project-root';
+import { resolveReaderTarget } from '../reader/open-target';
 import { ReaderAppGateway } from './reader-app-gateway';
 import { readerAppHtml } from './reader-app-html';
 
@@ -25,7 +25,7 @@ export function registerReaderApp(server: McpServer, defaultRoot?: string): Read
             }
         }] };
     });
-    const projectRoot = z.string().optional().describe('Prepared Math Workspace project to open. Otherwise use the local project chooser.');
+    const projectRoot = z.string().optional().describe('Local Markdown file or folder to open; prepared projects enable workspace tools. Otherwise use the local chooser.');
     const currentProject = async (): Promise<string | undefined> => {
         if (!server.server.getClientCapabilities()?.roots) return defaultRoot;
         try {
@@ -41,7 +41,7 @@ export function registerReaderApp(server: McpServer, defaultRoot?: string): Read
         server.registerTool(entrypoint === 'global' ? 'open_workspace' : 'open_reader', {
             title: 'Math Workspace',
             description: entrypoint === 'global'
-                ? 'Open the current prepared Math Workspace project from the sidebar, or choose a local project.'
+                ? 'Open the current local project or Markdown folder; unconfigured documents use reading mode.'
                 : 'Open the existing Math Workspace Reader beside this conversation. Each panel keeps its own project and reading position.',
             inputSchema: { projectRoot, pagePath },
             annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
@@ -52,10 +52,10 @@ export function registerReaderApp(server: McpServer, defaultRoot?: string): Read
         }, async input => {
             try {
                 const requested = input.projectRoot || await currentProject();
-                const root = requested ? await findMathWorkspaceRoot(path.resolve(requested)) : undefined;
-                if (input.projectRoot && !root) throw new Error('Choose a prepared Math Workspace project.');
+                const target = requested ? await resolveReaderTarget(path.resolve(requested)) : undefined;
+                const root = target?.rootPath;
                 const reader = { launcher: !root,
-                    ...(root ? { projectRoot: root } : {}), ...(input.pagePath ? { pagePath: input.pagePath } : {}) };
+                    ...(root ? { projectRoot: root } : {}), ...((input.pagePath || target?.pagePath) ? { pagePath: input.pagePath || target?.pagePath } : {}) };
                 return {
                     content: [{ type: 'text' as const, text: 'Math Workspace Reader is ready.' }],
                     structuredContent: { ready: true }, _meta: { reader }
@@ -73,7 +73,7 @@ export function registerReaderApp(server: McpServer, defaultRoot?: string): Read
         _meta: { ui: { visibility: ['app'] } }
     }, async ({ viewKey, projectRoot, pagePath, scrollTop, launcher }) => {
         try {
-            return { content: [], structuredContent: await gateway.open(viewKey, projectRoot, launcher) };
+            return { content: [], structuredContent: await gateway.open(viewKey, projectRoot, launcher, pagePath) };
         } catch (error) {
             return { isError: true, content: [{ type: 'text' as const, text: error instanceof Error ? error.message : String(error) }] };
         }

@@ -90,7 +90,7 @@ export async function testReaderApps() {
         assert.equal(changedProject._meta.reader.projectRoot, await fs.realpath(roots[1]), 'Current workspace overrides the server startup project.');
         const explicitProject = await client.callTool({ name: 'open_workspace', arguments: { projectRoot: roots[0] } });
         assert.equal(explicitProject._meta.reader.projectRoot, await fs.realpath(roots[0]));
-        for (const unavailable of [[], [roots[0], roots[1]], [temporary]]) {
+        for (const unavailable of [[], [roots[0], roots[1]]]) {
             clientRoots = unavailable;
             const chooser = await client.callTool({ name: 'open_workspace', arguments: {} });
             assert.deepEqual(chooser._meta.reader, { launcher: true });
@@ -105,8 +105,7 @@ export async function testReaderApps() {
                 await fallback.connect(new StdioClientTransport({ command: process.execPath, args: [cli, 'mcp'], cwd,
                     env: { ...process.env, MATH_WORKSPACE_STATE: path.join(temporary, 'recent.json') }, stderr: 'pipe' }));
                 const seed = await fallback.callTool({ name: 'open_workspace', arguments: {} });
-                assert.deepEqual(seed._meta.reader, cwd === temporary ? { launcher: true }
-                    : { launcher: false, projectRoot: await fs.realpath(roots[0]) });
+                assert.deepEqual(seed._meta.reader, { launcher: false, projectRoot: await fs.realpath(cwd === temporary ? temporary : roots[0]) });
             } finally { await fallback.close(); }
         }
         const open = async (viewKey, extra = {}) => {
@@ -147,7 +146,8 @@ export async function testReaderApps() {
         for (const route of ['https://example.com/api/state', '/api/../state', '/api/%2e%2e/state', '/api/events', '/assets/index.js']) {
             assert.equal((await client.callTool({ name: 'reader_request', arguments: { viewKey: first, route } })).isError, true, route);
         }
-        assert.equal((await client.callTool({ name: 'reader_view', arguments: { viewKey: 'e'.repeat(32), projectRoot: temporary } })).isError, true);
+        await open('e'.repeat(32), { projectRoot: temporary });
+        assert.equal((await json('e'.repeat(32), '/api/state')).mode, 'reading');
         await open(first, { projectRoot: roots[1] });
         assert.equal((await json(first, '/api/state')).rootName, 'first');
         const updates = async cursor => {

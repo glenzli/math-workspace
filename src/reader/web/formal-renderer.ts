@@ -41,14 +41,18 @@ export interface ReaderPage {
     appendix?: string;
     line?: number;
     integration?: ReaderPageIntegration;
-    documentMode?: 'formal' | 'draft';
+    documentMode?: 'formal' | 'draft' | 'reading';
     documentCollectionId?: string;
     documentCollectionTitle?: string;
     lifecycle?: {
         mode: 'formal' | 'draft';
         stage?: 'draft' | 'revising' | 'stable';
         changedSinceStable?: boolean;
+        stableBaselineMissing?: boolean;
         checkpoint?: { label: string; recordedAt: string; contentHash?: string };
+        milestoneCount?: number;
+        publication?: { label: string; contentHash: string };
+        changedSincePublication?: boolean;
         changedSinceCheckpoint: boolean;
     };
 }
@@ -585,6 +589,35 @@ function installWorkspaceLinkRule(markdown: MarkdownIt): void {
         token.attrSet('href', '?path=' + encodeURIComponent(filePath) + (anchor ? '#' + encodeURIComponent(anchor) : ''));
         return defaultLinkOpen(tokens, index, options, env, self);
     };
+}
+
+/** Plain documents share math and local resources without formal syntax or exercise rewriting. */
+export function createReadingRenderer(): MarkdownIt {
+    const markdown = new MarkdownIt({ html: false, linkify: false, typographer: false });
+    installMathRules(markdown);
+    installWorkspaceLinkRule(markdown);
+    installWorkspaceAssetRule(markdown);
+    markdown.core.ruler.after('inline', 'reader_source_lines', (state: any) => {
+        for (const token of state.tokens) {
+            if (token.map && token.nesting !== -1 && token.type !== 'inline') {
+                token.attrSet('data-source-start-line', String(token.map[0] + 1));
+                token.attrSet('data-source-end-line', String(token.map[1]));
+            }
+        }
+    });
+    for (const kind of ['fence', 'code_block']) {
+        const render = markdown.renderer.rules[kind]!;
+        markdown.renderer.rules[kind] = (tokens, index, options, env, self) => {
+            const html = render(tokens, index, options, env, self), range = tokens[index].map;
+            return range ? html.replace(/^<pre\b/, `<pre data-source-start-line="${range[0] + 1}" data-source-end-line="${range[1]}"`) : html;
+        };
+    }
+    return markdown;
+}
+
+export function renderReadingDocument(markdown: MarkdownIt, source: string, options: FormalRenderOptions): RenderedFormalDocument {
+    const formulas: ReaderFormula[] = [];
+    return { html: markdown.render(source, renderEnvironment(options, {}, formulas)), formulas };
 }
 
 export function createFormalRenderer(): MarkdownIt {

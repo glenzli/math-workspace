@@ -2,6 +2,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import { pathPatternMatches, toPosix } from '@math-workspace/core';
+import { documentHash, documentSafePath, historyId, normalizeMilestone, saveDocumentSnapshot, withDocumentStateLock, writeDocumentRecords, type DocumentMilestone } from './document-history';
 
 export type DocumentMode = 'formal' | 'draft';
 export type DocumentStage = 'draft' | 'revising' | 'stable';
@@ -14,6 +15,7 @@ export interface DocumentCollection {
 }
 
 export interface DocumentCheckpoint {
+    id?: string;
     label: string;
     contentHash: string;
     recordedAt: string;
@@ -23,6 +25,7 @@ export interface DocumentStateRecord {
     stage?: DocumentStage;
     stableContentHash?: string;
     checkpoint?: DocumentCheckpoint;
+    history?: DocumentMilestone[];
     updatedAt?: string;
 }
 
@@ -32,12 +35,16 @@ export interface DocumentLifecycle {
     collectionTitle?: string;
     stage?: DocumentStage;
     changedSinceStable?: boolean;
+    stableBaselineMissing?: boolean;
     checkpoint?: DocumentCheckpoint;
+    milestoneCount?: number;
+    publication?: DocumentMilestone;
+    changedSincePublication?: boolean;
     changedSinceCheckpoint: boolean;
 }
 
 export interface DocumentStateSnapshot {
-    schemaVersion: 1;
+    schemaVersion: 2;
     stateFile: string;
     records: Record<string, DocumentStateRecord>;
     lifecycles: Record<string, DocumentLifecycle>;
@@ -47,8 +54,12 @@ export interface DocumentStateSnapshot {
 export interface DocumentLifecycleUpdate {
     filePath: string;
     stage?: DocumentStage;
+    /** Legacy requests are recognized only to return a clear publication-workflow error. */
     checkpointLabel?: string;
+    checkpointId?: string;
     clearCheckpoint?: boolean;
+    expectedContentHash?: string;
+    milestone?: { entry: DocumentMilestone; content: string };
 }
 
 const STATE_FILE = '.math-workspace/documents.json';
@@ -83,7 +94,7 @@ function normalizedCheckpoint(value: unknown): DocumentCheckpoint | undefined {
     const contentHash = typeof raw.contentHash === 'string' ? raw.contentHash.trim() : '';
     const recordedAt = typeof raw.recordedAt === 'string' ? raw.recordedAt.trim() : '';
     if (!label || label.length > 80 || !/^[a-f0-9]{64}$/i.test(contentHash) || !recordedAt || recordedAt.length > 80) return undefined;
-    return { label, contentHash: contentHash.toLowerCase(), recordedAt };
+    return { label, contentHash: contentHash.toLowerCase(), recordedAt, ...(typeof raw.id === 'string' && /^[a-f0-9]{32}$/.test(raw.id) ? { id: raw.id } : {}) };
 }
 
 function normalizedRecord(value: unknown): DocumentStateRecord | undefined {
@@ -93,12 +104,21 @@ function normalizedRecord(value: unknown): DocumentStateRecord | undefined {
     const stableContentHash = typeof raw.stableContentHash === 'string' && /^[a-f0-9]{64}$/i.test(raw.stableContentHash)
         ? raw.stableContentHash.toLowerCase() : undefined;
     const checkpoint = normalizedCheckpoint(raw.checkpoint);
+    if (raw.history !== undefined && (!Array.isArray(raw.history) || raw.history.some(item => !normalizeMilestone(item)))) throw new Error('Document milestone history is invalid; existing history was preserved.');
+    const history = Array.isArray(raw.history) ? raw.history.map(normalizeMilestone) as DocumentMilestone[] : [];
+    if (new Set(history.map(item => item.id)).size !== history.length) throw new Error('Document milestone history contains duplicate identities.');
+    const selected = checkpoint?.id ? history.find(item => item.id === checkpoint.id) : undefined;
+    if (selected && (selected.label !== checkpoint.label || selected.contentHash !== checkpoint.contentHash || selected.recordedAt !== checkpoint.recordedAt)) throw new Error('The selected milestone conflicts with its immutable history.');
+    if (checkpoint && !history.some(item => item.id === checkpoint.id || item.label === checkpoint.label && item.contentHash === checkpoint.contentHash && item.recordedAt === checkpoint.recordedAt)) {
+        history.push({ ...checkpoint, id: checkpoint.id || historyId(checkpoint), kind: 'milestone' });
+    }
     const updatedAt = typeof raw.updatedAt === 'string' && raw.updatedAt.length <= 80 ? raw.updatedAt : undefined;
-    if (!stage && !checkpoint) return undefined;
+    if (!stage && !checkpoint && !history.length) return undefined;
     return {
         ...(stage ? { stage } : {}),
         ...(stage === 'stable' && stableContentHash ? { stableContentHash } : {}),
         ...(checkpoint ? { checkpoint } : {}),
+        ...(history.length ? { history } : {}),
         ...(updatedAt ? { updatedAt } : {})
     };
 }
@@ -163,7 +183,7 @@ export function documentStateRelativePath(config: any): string {
 }
 
 function emptyState(stateFile: string): DocumentStateSnapshot {
-    return { schemaVersion: 1, stateFile, records: {}, lifecycles: {}, orphaned: [] };
+    return { schemaVersion: 2, stateFile, records: {}, lifecycles: {}, orphaned: [] };
 }
 
 async function readRecords(rootPath: string, config: any): Promise<{ stateFile: string; records: Record<string, DocumentStateRecord> }> {
@@ -171,6 +191,8 @@ async function readRecords(rootPath: string, config: any): Promise<{ stateFile: 
     const absolute = path.join(rootPath, stateFile);
     let parsed: unknown;
     try {
+        await documentSafePath(rootPath, stateFile);
+        if ((await fs.stat(absolute)).size > 16 * 1024 * 1024) throw new Error('Document state exceeds the metadata limit.');
         parsed = JSON.parse(await fs.readFile(absolute, 'utf8'));
     } catch (error: any) {
         if (error?.code === 'ENOENT') return { stateFile, records: {} };
@@ -179,6 +201,7 @@ async function readRecords(rootPath: string, config: any): Promise<{ stateFile: 
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         throw new Error(`${stateFile} must contain an object.`);
     }
+    if (![1, 2].includes((parsed as any).schemaVersion ?? 1)) throw new Error('This document history schema is not supported.');
     const rawRecords = (parsed as Record<string, unknown>).documents;
     if (!rawRecords || typeof rawRecords !== 'object' || Array.isArray(rawRecords)) return { stateFile, records: {} };
     const records: Record<string, DocumentStateRecord> = {};
@@ -200,23 +223,20 @@ export async function readDocumentState(rootPath: string, config: any, documents
         const checkpoint = record?.checkpoint;
         const contentHash = sourceHash(content);
         const changedSinceStable = record?.stage === 'stable' && !!record.stableContentHash && record.stableContentHash !== contentHash;
+        const stableBaselineMissing = record?.stage === 'stable' && !record.stableContentHash;
+        const publication = (record?.history || []).filter(item => item.kind === 'publication').sort((a, b) => b.recordedAt.localeCompare(a.recordedAt))[0];
         state.lifecycles[filePath] = {
             mode: collection ? 'draft' : 'formal',
             ...(collection ? { collectionId: collection.id, collectionTitle: collection.title } : {}),
-            ...(collection ? {} : { stage: changedSinceStable ? 'revising' : record?.stage || 'draft', changedSinceStable }),
+            ...(collection ? {} : { stage: changedSinceStable ? 'revising' : record?.stage || 'draft', changedSinceStable, stableBaselineMissing }),
             ...(checkpoint ? { checkpoint } : {}),
+            milestoneCount: record?.history?.length || 0,
+            ...(publication ? { publication, changedSincePublication: publication.contentHash !== contentHash } : {}),
             changedSinceCheckpoint: !!checkpoint && checkpoint.contentHash !== contentHash
         };
     });
     state.orphaned = Object.keys(records).filter(filePath => !documents.has(filePath)).sort();
     return state;
-}
-
-function validCheckpointLabel(value: unknown): string | undefined {
-    if (typeof value !== 'string') return undefined;
-    const label = value.trim();
-    if (!label || label.length > 80 || /[\r\n]/.test(label)) return undefined;
-    return label;
 }
 
 export async function updateDocumentState(
@@ -230,10 +250,15 @@ export async function updateDocumentState(
     if (!filePath || content === undefined) throw new Error('The document is not part of the bound Math Workspace project.');
     const stage = update.stage === undefined ? undefined : normalizedStage(update.stage);
     if (documentCollectionForPath(filePath, config)) throw new Error('Draft collections do not use formal document stages or milestones.');
-    const checkpointLabel = update.checkpointLabel === undefined ? undefined : validCheckpointLabel(update.checkpointLabel);
     if (update.stage !== undefined && !stage) throw new Error('The document stage is invalid.');
-    if (update.checkpointLabel !== undefined && !checkpointLabel) throw new Error('The version label is invalid.');
-    if (!stage && checkpointLabel === undefined && !update.clearCheckpoint) throw new Error('Choose a stage or a version label.');
+    if (update.checkpointLabel !== undefined || update.checkpointId !== undefined) throw new Error('Milestones are created by successful publication. Use the publication workflow.');
+    if (update.milestone && update.milestone.entry?.kind !== 'publication') throw new Error('Only a published edition can create or restore a milestone.');
+    if (!stage && !update.clearCheckpoint && !update.milestone) throw new Error('Choose a document stage or restore a published edition.');
+
+    return withDocumentStateLock(rootPath, async () => {
+    if (update.expectedContentHash !== undefined) {
+        if (update.expectedContentHash !== sourceHash(content) || documentHash(await fs.readFile(await documentSafePath(rootPath, filePath), 'utf8')) !== update.expectedContentHash) throw new Error('The document changed. Reload before recording its stage or milestone.');
+    }
 
     const { stateFile, records } = await readRecords(rootPath, config);
     const previous = records[filePath] || {};
@@ -244,19 +269,20 @@ export async function updateDocumentState(
     };
     if (stage === 'stable') next.stableContentHash = sourceHash(content);
     else if (stage) delete next.stableContentHash;
-    if (checkpointLabel) {
-        next.checkpoint = {
-            label: checkpointLabel,
-            contentHash: sourceHash(content),
-            recordedAt: new Date().toISOString()
-        };
+    if (update.milestone) {
+        const { entry, content: priorContent } = update.milestone;
+        if (!normalizeMilestone(entry) || documentHash(priorContent) !== entry.contentHash) throw new Error('Historical snapshot identity changed.');
+        await saveDocumentSnapshot(rootPath, priorContent);
+        const known = (previous.history || []).find(item => item.id === entry.id);
+        if (known && JSON.stringify(known) !== JSON.stringify(normalizeMilestone(entry))) throw new Error('The immutable milestone record changed.');
+        next.history = known ? previous.history : [...(previous.history || []), entry];
+        next.checkpoint = { id: entry.id, label: entry.label, recordedAt: entry.recordedAt, contentHash: entry.contentHash };
     }
     if (update.clearCheckpoint) delete next.checkpoint;
     records[filePath] = next;
 
     const sorted = Object.fromEntries(Object.entries(records).sort(([left], [right]) => left.localeCompare(right)));
-    const target = path.join(rootPath, stateFile);
-    await fs.mkdir(path.dirname(target), { recursive: true });
-    await fs.writeFile(target, `${JSON.stringify({ schemaVersion: 1, documents: sorted }, null, 2)}\n`, 'utf8');
+    await writeDocumentRecords(rootPath, stateFile, sorted);
     return readDocumentState(rootPath, config, documents);
+    });
 }

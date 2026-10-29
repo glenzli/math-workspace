@@ -12,7 +12,7 @@ import type {
 interface PublicationContext { language: 'zh' | 'en'; manuscriptLanguage?: 'zh' | 'en'; token: string; project: string }
 interface PublicationJob {
     id: string; action: string; state: 'running' | 'completed' | 'failed'; phase: string;
-    result?: any; error?: string;
+    result?: any; error?: string; profileId?: string; buildId?: string; manifestSha256?: string;
 }
 interface Inspection extends PublicationInspection { job?: PublicationJob }
 
@@ -28,6 +28,9 @@ const deliveryCopy = {
         needConnection: '请先配置本地 Git 和服务端发布连接。', reviewHint: '检查下面的完整文件清单；任何目标或源文件变化都需要重新审阅。',
         source: '书稿源码包', leanZip: 'Lean 工程包', checksum: '文件校验清单', cff: '引用文件', compiled: '本版展开稿',
         targets: '各目标进度', local: '本地文件', notConfigured: '未选择', autoZenodo: '若仓库已开启 GitHub → Zenodo 自动归档，请接入其生成的记录，继续同一个作品。',
+        scopeEnabled: '按模块裁剪公开范围', scopeModules: '入口模块（每行一个）', scopePaths: '批准公开的 Lean 文件或目录（工作区路径，每行一个）', scopeExternal: '外部依赖模块前缀（每行一个）', scopeHint: '沿 import 收集本地依赖；超出批准路径会阻止生成。未启用裁剪时仍包含整个工程。裁剪模式目前要求简单 TOML 构建配置。',
+        rebuildTitle: '分发包复建验收', rebuildConfirm: '我同意在干净目录执行本版冻结 Lean 包，使用已安装的固定工具链。', rebuildDependencies: '允许下载锁定到确切提交的 Git 依赖', rebuildHint: '不会安装工具链；不复用工程构建缓存。验收回执单独保存并绑定原包摘要，不修改已冻结的文件。', rebuildRun: '验证分发包复建', rebuildCancel: '取消复建', rebuildReceipt: '下载复建回执', rebuildDetails: '验收详情', rebuildPhase: '正在隔离目录复建分发包…',
+        rebuildStates: { running: '正在复建', passed: '分发包复建通过', failed: '分发包复建失败', cancelled: '复建已取消', 'timed-out': '复建超时', interrupted: '复建已中断', blocked: '等待批准依赖下载' },
         ordinary: '仅生成 PDF（旧方案）' },
     en: { title: 'Edition files & public scope', enabled: 'Prepare complete publication files', hint: 'Publish only this edition’s selected manuscripts and resources. Lean packages include required local dependencies and pinned remote dependency versions.',
         extra: 'Additional public files (project paths, one per line)', lean: 'Lean projects included in this edition', repository: 'Public repository', repositoryEnabled: 'Deliver to a public repository', url: 'Repository URL', branch: 'Branch', tag: 'Edition tag', directory: 'Edition directory', provider: 'Repository service', git: 'Generic Git mirror (artifacts are also committed)',
@@ -40,6 +43,9 @@ const deliveryCopy = {
         needConnection: 'Configure local Git and the server publication connection first.', reviewHint: 'Review the complete file list below. Source or destination changes require a fresh review.',
         source: 'Manuscript source package', leanZip: 'Lean project package', checksum: 'Artifact checksums', cff: 'Citation file', compiled: 'Compiled edition manuscript',
         targets: 'Destination progress', local: 'Local files', notConfigured: 'Not selected', autoZenodo: 'If GitHub → Zenodo archiving is enabled, attach its generated record and continue the same work.',
+        scopeEnabled: 'Limit publication to module dependencies', scopeModules: 'Entry modules (one per line)', scopePaths: 'Approved Lean files or directories (workspace paths, one per line)', scopeExternal: 'External dependency module prefixes (one per line)', scopeHint: 'Follow local imports; dependencies outside approved paths block preparation. Without this option the whole project is included. Scoped mode currently requires simple TOML build configuration.',
+        rebuildTitle: 'Distributed package rebuild', rebuildConfirm: 'I approve executing this frozen Lean package in a clean directory with the installed pinned toolchain.', rebuildDependencies: 'Allow Git dependencies pinned to exact commits to be downloaded', rebuildHint: 'No toolchain installation or project build caches. A separate receipt binds the original package digest without changing frozen publication files.', rebuildRun: 'Validate package rebuild', rebuildCancel: 'Cancel rebuild', rebuildReceipt: 'Download rebuild receipt', rebuildDetails: 'Rebuild details', rebuildPhase: 'Rebuilding the distributed package in isolation…',
+        rebuildStates: { running: 'Rebuilding', passed: 'Package rebuild passed', failed: 'Package rebuild failed', cancelled: 'Rebuild cancelled', 'timed-out': 'Rebuild timed out', interrupted: 'Rebuild interrupted', blocked: 'Dependency download approval needed' },
         ordinary: 'PDF only (legacy plan)' }
 };
 
@@ -62,8 +68,8 @@ const copy = {
         selectHint: '只纳入已勾选的章节，并按下面的顺序排版。', all: '全选', none: '清空选择',
         ungrouped: '其他章节', selectedCount: '已选章节', titleField: '书名 / 标题', subtitle: '副标题',
         author: '作者', version: '本版版本', edition: '版次说明', license: '许可协议', releaseTag: '本版源码标签', releaseCommit: '本版源码提交',
-        description: '作品介绍', publicationDate: '出版日期', cover: '封面', coverHint: '默认使用书名、副标题、作者与版本制作文字封面。',
-        coverImage: '封面图片（可选，项目内的相对路径）', coverVersion: '封面显示版本',
+        description: '作品介绍', publicationDate: '出版日期', cover: '封面', coverHint: '封面图居中等比缩放，配合书名、副标题、作者与版本；不使用图片时保留文字封面。',
+        coverImage: '封面图片（可选，项目内的相对路径）', coverVersion: '封面显示版本', coverReset: '沿用项目封面', conceptHint: 'Concept DOI 标识同一作品的所有版本，后续版本沿用；本版 DOI 标识确切版本。填写字段不会创建或注册 DOI。',
         front: '前文', back: '后文', addMatter: '添加', removeMatter: '移除', matterTitle: '标题（留空沿用稿件标题）', matterText: '手填正文（支持 Markdown，兼容旧方案）',
         matterFile: '引用项目内的稿件', inlineSource: '不引用文件，使用手填内容', fileUnavailable: '当前不可用',
         filePriority: '选择稿件时只引用该文件；手填内容会保留为备用，不会合并进文件。原稿不会被修改。',
@@ -85,7 +91,7 @@ const copy = {
         frozen: '本版文件已固定；后续修改会生成另一份出版文件。', preview: '预览 PDF', download: '下载 PDF',
         manifest: '下载本版清单', citation: '下载引用信息', previewTitle: '本版 PDF 预览', closePreview: '关闭 PDF 预览',
         builtAt: '生成时间', doi: 'DOI 与持续版本', doiHint: '作品 DOI 标识整个作品；本版 DOI 标识这一版 PDF。',
-        manual: '手动填入 DOI', versionDoi: '本版 DOI', conceptDoi: '作品 DOI（跨版本）',
+        manual: '手动填入 DOI', versionDoi: '本版 DOI', conceptDoi: '作品 DOI（Concept DOI，所有版本）',
         provenance: 'DOI 来源说明', manualHint: '手动填写的信息不会自动验证或注册。保存后重新审阅并生成，才能印入 PDF。',
         zenodo: 'Zenodo', environment: '存放位置', sandbox: 'Zenodo 测试环境', production: 'Zenodo 正式环境',
         credentialReady: '当前进程已配置 Zenodo 凭证。', credentialMissing: '当前进程尚未配置 Zenodo 凭证。',
@@ -134,8 +140,8 @@ const copy = {
         selectHint: 'Only checked chapters are included, in the order shown below.', all: 'Select all', none: 'Clear selection',
         ungrouped: 'Other chapters', selectedCount: 'Selected chapters', titleField: 'Book title / title', subtitle: 'Subtitle',
         author: 'Authors', version: 'Edition version', edition: 'Edition note', license: 'License', releaseTag: 'Source release tag', releaseCommit: 'Source commit',
-        description: 'Description', publicationDate: 'Publication date', cover: 'Cover', coverHint: 'The default text cover uses the title, subtitle, authors and version.',
-        coverImage: 'Cover image (optional, path within this project)', coverVersion: 'Show version on cover',
+        description: 'Description', publicationDate: 'Publication date', cover: 'Cover', coverHint: 'Cover art is centered and scaled proportionally with the title, subtitle, authors and version. Without an image, use a text cover.',
+        coverImage: 'Cover image (optional, path within this project)', coverVersion: 'Show version on cover', coverReset: 'Use project cover', conceptHint: 'Keep the Concept DOI for all versions of the same work; an edition DOI identifies one exact version. Entering these fields does not create or register a DOI.',
         front: 'Front matter', back: 'Back matter', addMatter: 'Add', removeMatter: 'Remove', matterTitle: 'Heading (leave blank to use the manuscript heading)', matterText: 'Inline text (Markdown, existing plans supported)',
         matterFile: 'Reference a project manuscript', inlineSource: 'Use inline content without a file', fileUnavailable: 'Currently unavailable',
         filePriority: 'A selected file supplies the content. Inline text is retained as a fallback and is not appended to the file. The manuscript stays unchanged.',
@@ -157,7 +163,7 @@ const copy = {
         frozen: 'These edition files are fixed. Later edits create another publication file.', preview: 'Preview PDF', download: 'Download PDF',
         manifest: 'Download edition manifest', citation: 'Download citation data', previewTitle: 'Edition PDF preview', closePreview: 'Close PDF preview',
         builtAt: 'Built', doi: 'DOI & continuing versions', doiHint: 'The work DOI identifies the whole work; the edition DOI identifies this PDF edition.',
-        manual: 'Enter DOI manually', versionDoi: 'Edition DOI', conceptDoi: 'Work DOI (all versions)',
+        manual: 'Enter DOI manually', versionDoi: 'Edition DOI', conceptDoi: 'Concept DOI (all versions)',
         provenance: 'DOI source note', manualHint: 'Manual information is not verified or registered automatically. Save, review and rebuild to print it in the PDF.',
         zenodo: 'Zenodo', environment: 'Destination', sandbox: 'Zenodo sandbox', production: 'Zenodo public service',
         credentialReady: 'Zenodo credentials are configured for the current process.', credentialMissing: 'Zenodo credentials are not configured for the current process.',
@@ -234,6 +240,8 @@ export class ReaderPublication {
     private uploadPlan?: PublicationUploadPlan;
     private repositoryPlan?: PublicationRepositoryPlan;
     private repositoryConfirmed = false;
+    private packageBuildConfirmed = false;
+    private packageDependencies = false;
     private job?: PublicationJob;
     private busy = false;
     private dirty = false;
@@ -266,7 +274,7 @@ export class ReaderPublication {
         ++this.generation; this.controller.abort(); if (this.timer) clearTimeout(this.timer); this.timer = undefined;
         this.clearPreview(); for (const url of this.blobs) URL.revokeObjectURL(url); this.blobs.clear();
         this.dialog?.close(); this.dialog?.remove(); this.dialog = undefined; this.content = undefined; this.live = undefined;
-        this.busy = false; this.publishConfirmed = false; this.versionConfirmed = false; this.repositoryConfirmed = false; this.repositoryPlan = undefined;
+        this.busy = false; this.publishConfirmed = false; this.versionConfirmed = false; this.repositoryConfirmed = false; this.packageBuildConfirmed = false; this.packageDependencies = false; this.repositoryPlan = undefined;
         if (returnFocus?.isConnected) returnFocus.focus({ preventScroll: true });
     }
     async open(): Promise<void> {
@@ -333,6 +341,7 @@ export class ReaderPublication {
     }
     private acceptResumedResult(job: PublicationJob): void {
         this.handledJobs.add(job.id); const result = job.result;
+        if (result?.milestoneWarning) this.report(this.context().language === 'zh' ? '发布已完成，里程碑快照尚未保存。可在版本历史中重新保存。' : 'Publication completed; the milestone snapshot still needs saving. Recover it from version history.');
         if (job.action === 'save-metadata' && result?.revision) {
             this.inspection!.metadata = result; this.metadataDraft = clone(result.value); this.metadataDraftRevision = result.revision; this.metadataDirty = false; this.changed();
         }
@@ -360,7 +369,7 @@ export class ReaderPublication {
             && !!(found.frontMatter.length || found.backMatter.length || found.volumeMatter.length);
         if (detected) p.matter = { ...p.matter, automatic: true };
         this.revision = record?.revision ?? null; this.status = undefined; this.plan = undefined; this.build = undefined; this.manifest = undefined; this.uploadPlan = undefined;
-        this.repositoryPlan = undefined; this.repositoryConfirmed = false;
+        this.repositoryPlan = undefined; this.repositoryConfirmed = false; this.packageBuildConfirmed = false; this.packageDependencies = false;
         this.dirty = !record || detected; this.scopeConfirmed = false; this.publishConfirmed = false; this.versionConfirmed = false;
     }
     private async readStatus(generation = this.generation): Promise<void> {
@@ -379,7 +388,7 @@ export class ReaderPublication {
         }
     }
     private changed(): void {
-        this.repositoryPlan = undefined; this.repositoryConfirmed = false;
+        this.repositoryPlan = undefined; this.repositoryConfirmed = false; this.packageBuildConfirmed = false; this.packageDependencies = false;
         this.dirty = true; this.plan = undefined; this.uploadPlan = undefined; this.scopeConfirmed = false; this.publishConfirmed = false;
         this.content?.querySelector<HTMLButtonElement>('[data-build]')?.setAttribute('disabled', '');
     }
@@ -419,6 +428,10 @@ export class ReaderPublication {
         if (this.busy) {
             content.setAttribute('aria-busy', 'true');
             content.querySelectorAll<HTMLInputElement | HTMLButtonElement | HTMLTextAreaElement | HTMLSelectElement>('input, button, textarea, select').forEach(control => { control.disabled = true; });
+            if (this.job?.action === 'validate-package' && this.job.state === 'running') {
+                const cancel = readerLabel(icon(this.deliveryWords().rebuildCancel, 'x', () => void this.cancelPackageValidation()), () => this.deliveryWords().rebuildCancel);
+                cancel.classList.add('publication-file-action'); cancel.append(readerText(node('span'), () => this.deliveryWords().rebuildCancel)); content.append(cancel);
+            }
         } else content.removeAttribute('aria-busy');
     }
     private renderChapters(parent: HTMLElement): void {
@@ -610,7 +623,9 @@ export class ReaderPublication {
         readerLabel(this.check(keywordRow, `${w.override} · ${w.keywords}`, p.keywords !== undefined, checked => { if (checked) p.keywords = [...effectiveKeywords]; else delete p.keywords; this.changed(); this.render(); }), () => `${this.words().override} · ${this.words().keywords}`);
         const keywordInput = this.input(keywordRow, () => w.keywords, effectiveKeywords.join('\n'), value => { p.keywords = value.split('\n').map(item => item.trim()).filter(Boolean); }, true); keywordInput.readOnly = p.keywords === undefined; parent.append(keywordRow);
         const cover = readerLabel(this.section(parent, w.cover), () => this.words().cover); cover.append(readerLabel(node('p', w.coverHint, 'publication-hint'), () => this.words().coverHint));
-        readerLabel(this.input(cover, w.coverImage, p.cover?.image || '', value => { p.cover = { ...p.cover, image: value || undefined }; }), () => this.words().coverImage);
+        const coverImage = readerLabel(this.input(cover, w.coverImage, p.cover?.image ?? this.inspection?.defaultProfile?.cover?.image ?? '', value => { p.cover = { ...p.cover, image: value }; }), () => this.words().coverImage);
+        coverImage.dataset.publicationCoverImage = '';
+        cover.append(readerLabel(icon(w.coverReset, 'reset', () => { if (p.cover) delete p.cover.image; this.changed(); this.render(); }), () => this.words().coverReset));
         readerLabel(this.check(cover, w.coverVersion, p.cover?.showVersion !== false, value => { p.cover = { ...p.cover, showVersion: value }; this.changed(); }), () => this.words().coverVersion);
         const source = readerLabel(this.section(parent, w.matterSource), () => this.words().matterSource);
         source.classList.toggle('publication-matter-source', true);
@@ -701,9 +716,9 @@ export class ReaderPublication {
     private section(parent: HTMLElement, title: string): HTMLElement {
         const section = node('section', '', 'publication-section'); section.append(node('h3', title)); parent.append(section); return section;
     }
-    private checksum(parent: HTMLElement, value: string): void {
+    private checksum(parent: HTMLElement, value: string, label: () => string = () => this.words().exactPdf): void {
         const details = node('details', '', 'publication-checksum');
-        details.append(readerLabel(node('summary', `${this.words().exactPdf}: ${value.slice(0, 12)}…`), () => `${this.words().exactPdf}: ${value.slice(0, 12)}…`), node('p', value)); parent.append(details);
+        details.append(readerLabel(node('summary', `${label()}: ${value.slice(0, 12)}…`), () => `${label()}: ${value.slice(0, 12)}…`), node('p', value)); parent.append(details);
     }
     private renderNext(parent: HTMLElement): void {
         if (this.step >= 3) return;
@@ -720,9 +735,19 @@ export class ReaderPublication {
         for (const project of this.inspection?.leanProjects || []) {
             this.check(projects, `${project.key} · ${project.root || '.'}`, (delivery.leanProjects || []).includes(project.key), checked => {
                 delivery.leanProjects = [...new Set(checked ? [...(delivery.leanProjects || []), project.key] : (delivery.leanProjects || []).filter(key => key !== project.key))];
-                this.changed();
+                this.changed(); this.render();
             });
+            if ((delivery.leanProjects || []).includes(project.key)) {
+                this.check(projects, () => `${this.deliveryWords().scopeEnabled} · ${project.key}`, !!delivery.leanScopes?.[project.key], enabled => {
+                    delivery.leanScopes ||= {}; if (enabled) delivery.leanScopes[project.key] = { modules: [], allowedPaths: [], externalModules: [] }; else delete delivery.leanScopes[project.key]; this.changed(); this.render();
+                });
+                const scope = delivery.leanScopes?.[project.key];
+                if (scope) for (const [key,label] of [['modules','scopeModules'], ['allowedPaths','scopePaths'], ['externalModules','scopeExternal']] as const) {
+                    readerLabel(this.input(projects, `${w[label]} · ${project.key}`, (scope[key] || []).join('\n'), value => { scope[key] = value.split('\n').map(x => x.trim()).filter(Boolean); }, true), () => `${this.deliveryWords()[label]} · ${project.key}`);
+                }
+            }
         }
+        projects.append(readerLabel(node('p', w.scopeHint, 'publication-hint'), () => this.deliveryWords().scopeHint));
         projects.append(readerLabel(node('p', w.evidenceHint, 'publication-hint'), () => this.deliveryWords().evidenceHint));
         readerLabel(this.check(section, w.repositoryEnabled, !!delivery.repository, enabled => {
             delivery.repository = enabled ? { url: p.repository || this.inspection?.metadata?.value.repository || '', branch: 'main', tag: `v${p.version.replace(/[^a-zA-Z0-9._-]/g, '_')}`, directory: `editions/${p.version.replace(/[^a-zA-Z0-9._-]/g, '_')}`, provider: 'github' } : undefined;
@@ -748,6 +773,7 @@ export class ReaderPublication {
         const list = node('ul', '', 'publication-public-files');
         for (const file of plan.delivery.files) list.append(node('li', `${file.path} · ${file.bytes.toLocaleString()} B`));
         details.append(list, readerLabel(node('p', w.reviewHint, 'publication-hint'), () => this.deliveryWords().reviewHint)); parent.append(details);
+        for (const project of plan.delivery.lean) if (project.modules) details.append(node('p', `${project.key} · ${project.target}: ${project.modules.join(', ')}`, 'publication-prose'));
         const projects = plan.delivery.report?.projects || [];
         for (const project of projects) {
             const state = ['passed', 'failed', 'stale'].includes(project.state) ? project.state : 'unverified';
@@ -790,14 +816,14 @@ export class ReaderPublication {
     private async reviewRepository(): Promise<void> {
         if (!this.profile || !this.build || this.dirty || this.busy) return;
         const generation = this.generation, result = await this.run('review-repository', { profileId: this.profile.id, buildId: this.build.id, manifestSha256: this.build.manifestSha256 });
-        if (result && this.current(generation)) { this.repositoryPlan = result; this.repositoryConfirmed = false; this.render(); }
+        if (result && this.current(generation)) { this.repositoryPlan = result; this.repositoryConfirmed = false; this.packageBuildConfirmed = false; this.packageDependencies = false; this.render(); }
     }
     private renderReview(parent: HTMLElement): void {
         const w = this.words(); parent.append(readerLabel(node('p', w.reviewHint, 'publication-hint'), () => this.words().reviewHint));
         const actions = node('div', '', 'publication-actions'); actions.append(readerLabel(icon(w.review, 'scan', () => void this.review(), true), () => this.words().review)); parent.append(actions);
         const plan = this.plan; if (!plan) { parent.append(readerLabel(node('p', w.needReview, 'publication-hint'), () => this.words().needReview)); return; }
         const metadata = readerLabel(this.section(parent, w.resolvedMetadata), () => this.words().resolvedMetadata), effective = plan.profile;
-        for (const [label, value] of [['titleField', effective.title], ['subtitle', effective.subtitle], ['version', effective.version], ['author', (effective.authors || []).map(author => [author.name, author.nativeName, author.aliases?.join('; '), author.orcid, author.affiliation].filter(Boolean).join(' · ')).join('\n')], ['website', effective.website], ['repository', effective.repository], ['license', effective.license], ['publicationDate', effective.publicationDate], ['versionDoi', plan.doi.versionDoi], ['conceptDoi', plan.doi.conceptDoi]]) {
+        for (const [label, value] of [['titleField', effective.title], ['subtitle', effective.subtitle], ['version', effective.version], ['author', (effective.authors || []).map(author => [author.name, author.nativeName, author.aliases?.join('; '), author.orcid, author.affiliation].filter(Boolean).join(' · ')).join('\n')], ['website', effective.website], ['repository', effective.repository], ['license', effective.license], ['publicationDate', effective.publicationDate], ['coverImage', effective.cover?.image], ['versionDoi', plan.doi.versionDoi], ['conceptDoi', plan.doi.conceptDoi]]) {
             if (value) { const row = node('p', '', 'publication-prose'); row.append(readerText(node('span'), () => `${w[label]}: `), node('span', value)); metadata.append(row); }
         }
         const summary = node('div', '', 'publication-review-grid');
@@ -860,7 +886,7 @@ export class ReaderPublication {
                     extras.append(readerLabel(action, label));
                 }
                 edition.append(extras); if (this.manifest?.plan.delivery) this.renderPublicScope(edition, this.manifest.plan);
-                this.renderRepository(parent);
+                this.renderRepository(parent); this.renderPackageValidation(parent);
             }
         } else parent.append(readerLabel(node('p', w.noBuild, 'publication-hint'), () => this.words().noBuild));
         const doi = readerLabel(this.section(parent, w.doi), () => this.words().doi); doi.append(readerLabel(node('p', w.doiHint, 'publication-hint'), () => this.words().doiHint));
@@ -869,6 +895,7 @@ export class ReaderPublication {
         readerLabel(this.input(manual, w.versionDoi, p.doi?.versionDoi || '', value => { p.doi = { ...p.doi, versionDoi: value || undefined }; }), () => this.words().versionDoi);
         const workDoi = this.input(manual, w.conceptDoi, p.doi?.conceptDoi ?? this.inspection?.metadata?.value.doi?.conceptDoi ?? '', value => { p.doi = { ...p.doi, conceptDoi: value }; });
         readerLabel(workDoi, () => this.words().conceptDoi);
+        manual.append(readerLabel(node('p', w.conceptHint, 'publication-hint'), () => this.words().conceptHint));
         manual.append(readerLabel(icon(`${w.inherited} · ${w.conceptDoi}`, 'reset', () => { if (p.doi) delete p.doi.conceptDoi; this.changed(); this.render(); }), () => `${this.words().inherited} · ${this.words().conceptDoi}`));
         readerLabel(this.input(manual, w.provenance, p.doi?.provenance ?? this.inspection?.metadata?.value.doi?.provenance ?? '', value => { p.doi = { ...p.doi, provenance: value }; }), () => this.words().provenance);
         manual.append(readerLabel(node('p', w.manualHint, 'publication-hint'), () => this.words().manualHint), readerLabel(icon(w.save, 'save', () => void this.save()), () => this.words().save)); doi.append(manual);
@@ -987,6 +1014,31 @@ export class ReaderPublication {
         try { await this.readStatus(generation); } catch (error) { if (this.current(generation)) this.report(String(error), true); }
         if (this.current(generation)) { this.busy = false; this.render(); }
     }
+    private renderPackageValidation(parent: HTMLElement): void {
+        const build = this.build, manifest = this.manifest; if (!build || !manifest?.plan.delivery?.lean.length) return;
+        const w = this.deliveryWords(), artifact = build.publicArtifacts?.includes('lean.zip') ? 'lean.zip' : 'source.zip', digest = manifest.artifacts?.[artifact]?.sha256;
+        if (!digest) return;
+        const section = readerLabel(this.section(parent, w.rebuildTitle), () => this.deliveryWords().rebuildTitle);
+        section.append(readerLabel(node('p', w.rebuildHint, 'publication-hint'), () => this.deliveryWords().rebuildHint)); this.checksum(section, digest, () => `${artifact} · SHA-256`);
+        this.check(section, () => this.deliveryWords().rebuildConfirm, this.packageBuildConfirmed, value => { this.packageBuildConfirmed = value; run.disabled = !value || this.dirty; });
+        this.check(section, () => this.deliveryWords().rebuildDependencies, this.packageDependencies, value => { this.packageDependencies = value; });
+        const run = icon(w.rebuildRun, 'scan', () => void this.remoteAction('validate-package', { buildId: build.id, artifact, packageSha256: digest, manifestSha256: build.manifestSha256, allowDependencies: this.packageDependencies, confirmedRebuild: this.packageBuildConfirmed }));
+        run.disabled = !this.packageBuildConfirmed || this.dirty; run.classList.add('publication-file-action'); run.append(node('span', w.rebuildRun)); section.append(readerLabel(run, () => this.deliveryWords().rebuildRun));
+        for (const receipt of (this.status?.packageRebuilds || []).filter(item => item.buildId === build.id && item.packageSha256 === digest && item.manifestSha256 === build.manifestSha256)) {
+            section.append(readerLabel(node('p', this.deliveryWords().rebuildStates[receipt.state], receipt.state === 'passed' ? 'publication-hint' : 'publication-warning'), () => this.deliveryWords().rebuildStates[receipt.state]));
+            const details = node('details'); details.append(readerLabel(node('summary', `${w.rebuildDetails} · ${new Date(receipt.finishedAt || receipt.startedAt).toLocaleString(this.context().language)}`), () => `${this.deliveryWords().rebuildDetails} · ${new Date(receipt.finishedAt || receipt.startedAt).toLocaleString(this.context().language)}`));
+            if (receipt.detail) details.append(node('pre', receipt.detail, 'publication-prose'));
+            for (const result of receipt.results) details.append(node('pre', `${result.command.join(' ')}\n${result.output}`, 'publication-prose'));
+            const download = icon(w.rebuildReceipt, 'download', () => {
+                const url = URL.createObjectURL(new Blob([JSON.stringify(receipt,null,2)], { type:'application/json' })); const anchor = node('a'); anchor.href=url; anchor.download=`package-rebuild-${receipt.id}.json`; this.blobs.add(url); anchor.click(); setTimeout(() => { URL.revokeObjectURL(url); this.blobs.delete(url); },1500);
+            }); details.append(readerLabel(download, () => this.deliveryWords().rebuildReceipt)); section.append(details);
+        }
+    }
+    private async cancelPackageValidation(): Promise<void> {
+        const job = this.job, generation = this.generation; if (job?.action !== 'validate-package') return;
+        try { await this.request('/api/publication/action', { action:'cancel-package-validation', profileId:job.profileId, buildId:job.buildId, manifestSha256:job.manifestSha256 }, generation); }
+        catch (error) { if (this.current(generation)) this.report(String(error), true); }
+    }
     private async remoteAction(action: string, fields: Record<string, unknown>): Promise<void> {
         if (!this.profile || this.busy) return;
         const generation = this.generation;
@@ -995,7 +1047,7 @@ export class ReaderPublication {
         if (!this.current(generation)) return;
         const result = await this.run(action, { profileId: this.profile!.id, expectedRevision: this.revision, ...fields });
         if (!result || !this.current(generation)) return;
-        this.plan = undefined; this.uploadPlan = undefined; this.repositoryPlan = undefined; this.repositoryConfirmed = false; this.scopeConfirmed = false; this.publishConfirmed = false; this.versionConfirmed = false;
+        this.plan = undefined; this.uploadPlan = undefined; this.repositoryPlan = undefined; this.repositoryConfirmed = false; this.packageBuildConfirmed = false; this.packageDependencies = false; this.scopeConfirmed = false; this.publishConfirmed = false; this.versionConfirmed = false;
         this.busy = true; this.render();
         try { await this.readStatus(generation); } catch (error) { if (this.current(generation)) this.report(String(error), true); }
         if (this.current(generation)) { this.busy = false; this.render(); }
@@ -1014,7 +1066,7 @@ export class ReaderPublication {
         try {
             const job = await this.request<PublicationJob>('/api/publication/action', { action, ...fields }, generation);
             if (!this.current(generation)) return undefined;
-            this.job = job; return await this.poll(job, generation);
+            this.job = job; this.render(); return await this.poll(job, generation);
         } catch (error) {
             if (this.current(generation)) { this.busy = false; this.report(String(error), true); this.render(); }
             return undefined;
@@ -1037,13 +1089,14 @@ export class ReaderPublication {
         this.job = current; this.busy = false;
         this.handledJobs.add(current.id);
         if (current.state === 'failed') { this.report(`${this.words().failed}: ${current.error || ''}`, true); this.render(); return undefined; }
-        this.report(this.words().completed); this.render(); return current.result;
+        this.report(current.result?.milestoneWarning ? this.context().language === 'zh' ? '发布已完成，里程碑快照尚未保存。可在版本历史中重新保存。' : 'Publication completed; the milestone snapshot still needs saving. Recover it from version history.' : this.words().completed); this.render(); return current.result;
     }
     private phase(job: PublicationJob): string {
         const w = this.words();
         if (job.action === 'save') return w.savePhase;
         if (job.action === 'save-metadata') return w.savingCommon;
         if (job.action === 'review') return w.reviewPhase;
+        if (job.action === 'validate-package') return this.deliveryWords().rebuildPhase;
         if (job.action !== 'build') return w.remotePhase;
         if (/immutable|saved|saving/i.test(job.phase)) return w.retainPhase;
         if (/rendering|typesetting/i.test(job.phase)) return w.renderPhase;

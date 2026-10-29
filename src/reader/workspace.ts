@@ -2,6 +2,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { mergeConfig, scanFormalDocuments, shouldExcludeScanPath, sortManuscriptPages, toPosix } from '@math-workspace/core';
 import { isLeanSourcePath, scanLeanWorkspace } from '../lean/lean-index';
+import type { ReadInputs } from './input-cache';
 import {
     collectionMayContainPath,
     documentCollectionForPath,
@@ -43,7 +44,8 @@ async function readConfig(rootPath: string): Promise<any> {
     return mergeConfig(JSON.parse(await fs.readFile(configPath, 'utf8')));
 }
 
-async function collectMarkdownFiles(rootPath: string, config: any, directory = rootPath, files: string[] = [], budget?: SourceEventBudget): Promise<string[]> {
+async function collectMarkdownFiles(rootPath: string, config: any, directory = rootPath, files: string[] = [], budget?: SourceEventBudget, inputs?: ReadInputs): Promise<string[]> {
+    await inputs?.track(directory);
     const entries = await fs.readdir(directory, { withFileTypes: true });
     for (const entry of entries) {
         if (budget && --budget.entries < 0) throw new Error('Source watcher inspection limit reached.');
@@ -51,7 +53,7 @@ async function collectMarkdownFiles(rootPath: string, config: any, directory = r
         const relativePath = toPosix(path.relative(rootPath, absolutePath));
         if (entry.isDirectory()) {
             if (entry.name !== '.lake' && !shouldExcludeScanPath(relativePath, config)) {
-                await collectMarkdownFiles(rootPath, config, absolutePath, files, budget);
+                await collectMarkdownFiles(rootPath, config, absolutePath, files, budget, inputs);
             }
             continue;
         }
@@ -67,9 +69,10 @@ async function collectMarkdownFiles(rootPath: string, config: any, directory = r
  * They remain visible in the Reader while contributing no labels, hashes,
  * dependencies, Lean anchors, or audit input.
  */
-async function collectDraftMarkdownFiles(rootPath: string, config: any, directory = rootPath, files: string[] = [], budget?: SourceEventBudget): Promise<string[]> {
+async function collectDraftMarkdownFiles(rootPath: string, config: any, directory = rootPath, files: string[] = [], budget?: SourceEventBudget, inputs?: ReadInputs): Promise<string[]> {
     const collections = Array.isArray(config?.documents?.collections) ? config.documents.collections : [];
     if (!collections.length) return files;
+    await inputs?.track(directory);
     const entries = await fs.readdir(directory, { withFileTypes: true });
     for (const entry of entries) {
         if (budget && --budget.entries < 0) throw new Error('Source watcher inspection limit reached.');
@@ -79,7 +82,7 @@ async function collectDraftMarkdownFiles(rootPath: string, config: any, director
         if (entry.isDirectory()) {
             const collectionCouldContain = collections.some((collection: any) => collectionMayContainPath(relativePath, collection));
             if (collectionCouldContain) {
-                await collectDraftMarkdownFiles(rootPath, config, absolutePath, files, budget);
+                await collectDraftMarkdownFiles(rootPath, config, absolutePath, files, budget, inputs);
             }
             continue;
         }
@@ -106,13 +109,19 @@ async function readIndex(rootPath: string, name: 'definitions' | 'symbols'): Pro
 }
 
 /** Produce the Reader/MCP scan without generating or modifying source documents. */
-export async function loadWorkspaceSnapshot(rootPath: string, revision = 1, options: { deferLean?: boolean } = {}): Promise<WorkspaceSnapshot> {
+export async function loadWorkspaceSnapshot(rootPath: string, revision = 1, options: { deferLean?: boolean; inputs?: ReadInputs } = {}): Promise<WorkspaceSnapshot> {
     const resolvedRoot = path.resolve(rootPath);
+    const inputs = options.inputs;
+    await inputs?.track(path.join(resolvedRoot, '.math-workspace/config.json'));
     const config = await readConfig(resolvedRoot);
+    await Promise.all(['definitions.json', 'symbols.json', 'lean-contracts.json', 'lean-build.json', 'lean-dependency-graph.json']
+        .map(file => inputs?.track(path.join(resolvedRoot, '.math-workspace', file))));
+    await inputs?.track(path.join(resolvedRoot, documentStateRelativePath(config)));
     const [formalFiles, draftFiles] = await Promise.all([
-        collectMarkdownFiles(resolvedRoot, config),
-        collectDraftMarkdownFiles(resolvedRoot, config)
+        collectMarkdownFiles(resolvedRoot, config, resolvedRoot, [], undefined, inputs),
+        collectDraftMarkdownFiles(resolvedRoot, config, resolvedRoot, [], undefined, inputs)
     ]);
+    await Promise.all([...formalFiles, ...draftFiles].map(file => inputs?.track(file)));
     const formalDocuments = await Promise.all(formalFiles.map(async absolutePath => ({
         filePath: toPosix(path.relative(resolvedRoot, absolutePath)),
         content: await fs.readFile(absolutePath, 'utf8')
@@ -143,7 +152,7 @@ export async function loadWorkspaceSnapshot(rootPath: string, revision = 1, opti
     });
     formalState.pages = sortManuscriptPages([...formalState.pages, ...draftPages], 'workspace');
     const analysisPending = options.deferLean && config.lean?.projects?.length > 0;
-    const leanIndex = analysisPending ? undefined : await scanLeanWorkspace(resolvedRoot, config, formalState.labels, formalState.dependencyGraph);
+    const leanIndex = analysisPending ? undefined : await scanLeanWorkspace(resolvedRoot, config, formalState.labels, formalState.dependencyGraph, inputs);
     formalState.issues.push(...(leanIndex?.diagnostics || []).map(diagnostic => ({
         severity: diagnostic.severity,
         code: diagnostic.code,

@@ -316,6 +316,14 @@ async function testChapterQueueAndUnanchoredEntry() {
     const h = await harness(); h.store(payload()); h.store(payload(idB, rootA, 'book1/ch01-b.md'));
     const unanchored = payload(idUnanchored); unanchored.evidence.declarations = []; unanchored.evidence.state = 'unavailable'; h.store(unanchored);
     try {
+        const prefetched = payload();
+        h.setOverride(route => route.startsWith('/api/lean-review/queue') ? Promise.resolve(response({ projectToken: rootA,
+            items: [{ ...prefetched.formal, anchored: true, declarationCount: 2, reviewFreshness: 'unreviewed' }], counts: {}, firstObject: prefetched })) : undefined);
+        const beforePrefetch = h.requests.length;
+        await h.panel.openPageQueue();
+        assert.match(h.region.querySelector('header').textContent, new RegExp(idA));
+        assert(!h.requests.slice(beforePrefetch).some(item => item.route === '/api/lean-review?id=' + idA), 'The queue entry uses its exact prefetched first object without another detail request.');
+        h.setOverride(undefined); h.panel.close();
         await h.panel.open(idA); h.find(`[data-lean-object="${idB}"]`).click(); await settle();
         assert.equal(h.context.filePath, 'book1/ch01-b.md'); assert.match(h.region.querySelector('header').textContent, new RegExp(idB));
         assert.equal(h.region.querySelector('[data-lean-action="save"]').disabled, false);

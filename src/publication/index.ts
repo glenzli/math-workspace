@@ -3,8 +3,9 @@ import { PublicationStore, canonical } from './store';
 import { normalizeProfile, makePublicationPlan, publicationCatalog, publicationTools, renderPublication } from './render';
 import { ZenodoPublication } from './zenodo';
 import { verifyPublishedEdition } from './verification';
-import { readPublicationMetadata, resolvePublicationMetadata, savePublicationMetadata } from './metadata';
+import { readPublicationMetadata, resolvePublicationMetadata, savePublicationMetadata, publicationCover } from './metadata';
 import { leanProjects } from '../lean/lean-index';
+import { PublicationPackageRebuilder } from './package-rebuild';
 import { PublicationRepository } from './repository';
 import type { WorkMetadata } from '@math-workspace/core';
 import type { PublicationVerificationRequest, PublicationRepositoryReview } from './types';
@@ -16,14 +17,16 @@ export class PublicationService {
     readonly store: PublicationStore;
     private readonly zenodo: ZenodoPublication;
     private readonly repository: PublicationRepository;
+    private readonly packageRebuilder: PublicationPackageRebuilder;
     constructor(root: string, private readonly options: PublicationServiceOptions = {}) {
         this.store = new PublicationStore(root);
         this.zenodo = new ZenodoPublication(this.store, options, profile => this.plan(profile));
+        this.packageRebuilder = new PublicationPackageRebuilder(this.store, options);
         this.repository = new PublicationRepository(this.store, options, profile => this.plan(profile));
     }
     async inspect(): Promise<PublicationInspection> {
         const catalog = await publicationCatalog(this.store.root), profiles = await this.store.profiles(), { record: metadata, config } = await readPublicationMetadata(this.store.root);
-        const defaultProfile: PublicationProfile = { id: 'publication', workId: path.basename(this.store.root).replace(/[^a-zA-Z0-9._-]/g, '-').replace(/^[^a-zA-Z0-9]+/, '').slice(0, 79) || 'work', version: '0.1.0', chapters: [], frontMatter: [], backMatter: [], matter: { automatic: true }, toc: { enabled: true, depth: 2 }, cover: { showVersion: true }, zenodo: { environment: 'sandbox', tokenEnv: 'ZENODO_TOKEN' } };
+        const defaultProfile: PublicationProfile = { id: 'publication', workId: path.basename(this.store.root).replace(/[^a-zA-Z0-9._-]/g, '-').replace(/^[^a-zA-Z0-9]+/, '').slice(0, 79) || 'work', version: '0.1.0', chapters: [], frontMatter: [], backMatter: [], matter: { automatic: true }, toc: { enabled: true, depth: 2 }, cover: publicationCover({ showVersion: true }, config), zenodo: { environment: 'sandbox', tokenEnv: 'ZENODO_TOKEN' } };
         defaultProfile.delivery = {};
         return { ...catalog, metadata, profiles, tools: await publicationTools(undefined, this.options), defaultProfile, leanProjects: leanProjects(config).map(({ key, root }) => ({ key, root })), credentialStatus: profiles.map(({ profile }) => ({ profileId: profile.id, environment: profile.zenodo?.environment || 'sandbox', ...this.zenodo.credential(profile) })) };
     }
@@ -54,7 +57,7 @@ export class PublicationService {
         const profile = await this.store.profile(profileId); if (!profile) throw new Error('Publication profile not found.');
         const builds = await this.store.builds(profileId), repositories = (await Promise.all(builds.map(build => this.store.repository(profileId, build.id)))).filter(Boolean);
         const target = profile.profile.delivery?.repository;
-        return { profile, metadata: await this.metadata(), builds, repositories,
+        return { profile, metadata: await this.metadata(), builds, repositories, packageRebuilds: await this.packageRebuilder.receipts(profileId),
             repositoryCredential: target ? { configured: target.provider === 'git' || !!(this.options.environment || process.env)[target.tokenEnv || (target.provider === 'github' ? 'GITHUB_TOKEN' : 'GITLAB_TOKEN')], tokenEnv: target.tokenEnv } : undefined,
             remote: await this.store.remote(profileId), credential: this.zenodo.credential(profile.profile), verifications: await this.store.verifications(profileId) };
     }
@@ -62,13 +65,29 @@ export class PublicationService {
         const bytes = await this.store.artifact(profileId, buildId, artifact);
         return { bytes, contentType: artifact === 'publication.pdf' ? 'application/pdf' : artifact.endsWith('.zip') ? 'application/zip' : artifact.endsWith('.json') ? 'application/json; charset=utf-8' : artifact === 'compiled.md' ? 'text/markdown; charset=utf-8' : 'text/plain; charset=utf-8', fileName: artifact };
     }
+    validatePackage(profileId: string, buildId: string, request: import('./types').PublicationPackageRequest, options: import('./types').PublicationPackageRunOptions = {}) { return this.packageRebuilder.validate(profileId, buildId, request, options); }
+    cancelPackageRebuild(profileId: string, buildId: string, manifestSha256: string) { this.packageRebuilder.cancel(profileId, buildId, manifestSha256); }
     reserveDoi(profileId: string, expectedRevision: number, options: PublicationReserveOptions = { mode: 'reuse-or-create' }) { return this.zenodo.reserve(profileId, expectedRevision, options); }
     attachZenodo(profileId: string, expectedRevision: number, options: PublicationAttachOptions) { return this.zenodo.attach(profileId, expectedRevision, options); }
     reviewUpload(profileId: string, buildId: string, review: PublicationProviderReview) { return this.zenodo.reviewUpload(profileId, buildId, review); }
     upload(profileId: string, buildId: string, review: PublicationUploadReview) { return this.zenodo.upload(profileId, buildId, review); }
-    publish(profileId: string, buildId: string, review: PublicationPublishReview) { return this.zenodo.publish(profileId, buildId, review); }
+    async publish(profileId: string, buildId: string, review: PublicationPublishReview) {
+        const result = await this.zenodo.publish(profileId, buildId, review);
+        return this.withDocumentMilestones(result, profileId, buildId);
+    }
+    private async withDocumentMilestones<T extends object>(result: T, profileId: string, buildId: string): Promise<T & { milestoneWarning?: string }> {
+        try {
+            const { recordPublishedDocumentMilestones } = await import('../reader/document-history-sources');
+            await recordPublishedDocumentMilestones(this.store.root, profileId, buildId);
+        } catch (error) {
+            return { ...result, milestoneWarning: error instanceof Error ? error.message : String(error) };
+        }
+        return result;
+    }
     verifyPublished(profileId: string, buildId: string, request: PublicationVerificationRequest) { return verifyPublishedEdition(this.store, this.options, profileId, buildId, request); }
     reviewRepository(profileId: string, buildId: string, manifestSha256: string) { return this.repository.review(profileId, buildId, manifestSha256); }
-    publishRepository(profileId: string, buildId: string, review: PublicationRepositoryReview) { return this.repository.publish(profileId, buildId, review); }
+    async publishRepository(profileId: string, buildId: string, review: PublicationRepositoryReview) {
+        return this.withDocumentMilestones(await this.repository.publish(profileId, buildId, review), profileId, buildId);
+    }
     verifyRepository(profileId: string, buildId: string, manifestSha256: string) { return this.repository.verify(profileId, buildId, manifestSha256); }
 }

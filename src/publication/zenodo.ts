@@ -88,13 +88,19 @@ export class ZenodoPublication {
     }
     private authoritativeDraft(record: any, native: any): any {
         const doi = normalizeDoi(native.pids?.doi?.identifier);
+        const nativeConcept = normalizeDoi(native.parent?.pids?.doi?.identifier);
+        const legacyConcept = normalizeDoi(record.conceptdoi || record.concept_doi || record.parent?.pids?.doi?.identifier);
+        if (nativeConcept && legacyConcept && nativeConcept !== legacyConcept) throw new Error('Zenodo returned conflicting native and compatibility concept DOIs. Reconcile the work binding.');
+        const nativeParent = native.parent?.id, legacyParent = record.conceptrecid || record.parent?.id;
+        if (nativeParent && legacyParent && numericId(nativeParent) !== numericId(legacyParent)) throw new Error('Zenodo returned conflicting parent work record identities.');
         // The compatibility API can synthesize prereserve_doi even when native pids is empty.
         // Only a native DOI binding is evidence of an actual reservation.
-        return { ...record, doi, metadata: { ...record.metadata, doi, prereserve_doi: doi ? { doi, recid: String(record.id) } : undefined } };
+        return { ...record, doi, conceptdoi: nativeConcept || legacyConcept, conceptrecid: nativeParent || legacyParent, metadata: { ...record.metadata, doi, prereserve_doi: doi ? { doi, recid: String(record.id) } : undefined } };
     }
     private nextState(profile: PublicationProfile, record: any, previous?: PublicationRemoteState | null): Omit<PublicationRemoteState, 'revision' | 'updatedAt'> {
-        const id = numericId(record.id), published = submitted(record), doi = normalizeDoi(record.doi || record.metadata?.doi || (published ? record.metadata?.prereserve_doi?.doi : previous?.versionDoi)), conceptDoi = normalizeDoi(record.conceptdoi || record.concept_doi || previous?.conceptDoi);
-        const conceptRecordId = record.conceptrecid ? numericId(record.conceptrecid) : previous?.conceptRecordId;
+        const id = numericId(record.id), published = submitted(record), doi = normalizeDoi(record.doi || record.metadata?.doi || (published ? record.metadata?.prereserve_doi?.doi : previous?.versionDoi)), conceptDoi = normalizeDoi(record.conceptdoi || record.concept_doi || record.parent?.pids?.doi?.identifier || previous?.conceptDoi);
+        const parentId = record.conceptrecid || record.parent?.id;
+        const conceptRecordId = parentId ? numericId(parentId) : previous?.conceptRecordId;
         if (previous?.conceptRecordId && conceptRecordId && previous.conceptRecordId !== conceptRecordId) throw new Error('Zenodo returned a different work record identity. The existing binding is retained.');
         if (previous?.conceptDoi && conceptDoi && previous.conceptDoi !== conceptDoi) throw new Error('Zenodo returned a different work DOI. The existing work binding is retained.');
         if (profile.doi?.versionDoi && doi && profile.doi.versionDoi !== doi) throw new Error('The manually entered version DOI differs from this Zenodo draft. Reconcile the DOI before proceeding.');

@@ -4,6 +4,7 @@ import * as crypto from 'node:crypto';
 
 import { toPosix, HASH_ID_RE, DEFAULT_LEAN_COVERAGE_TYPES, type LabelData } from '@math-workspace/core';
 import { applyLeanWorkspaceStatus, type LeanAnchorStatus, type LeanProjectSourceState, type LeanWorkspaceStatusSummary } from './lean-state';
+import type { ReadInputs } from '../reader/input-cache';
 
 const LEAN_ID_RE = /\bh-[0-9a-f]{16,32}\b/gi;
 const LEAN_DECLARATION_RE = /^\s*(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable|unsafe|opaque|partial)\s+)*(def|abbrev|theorem|lemma|structure|class|inductive|instance|axiom)\s+([A-Za-z_][A-Za-z0-9_'.]*)/;
@@ -169,13 +170,14 @@ export function isLeanSourcePath(config: any, filePath: string): boolean {
     });
 }
 
-async function collectLeanFiles(directory: string, files: string[] = []): Promise<string[]> {
+async function collectLeanFiles(directory: string, files: string[] = [], inputs?: ReadInputs): Promise<string[]> {
+    await inputs?.track(directory);
     const entries = await fs.readdir(directory, { withFileTypes: true });
     for (const entry of entries) {
         if (entry.name === '.lake') continue;
         const absolutePath = path.join(directory, entry.name);
         if (entry.isDirectory()) {
-            await collectLeanFiles(absolutePath, files);
+            await collectLeanFiles(absolutePath, files, inputs);
         } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.lean')) {
             files.push(absolutePath);
         }
@@ -246,7 +248,8 @@ export async function scanLeanWorkspace(
     workspaceRoot: string,
     config: any,
     labels: Record<string, LabelData> = {},
-    dependencyGraph?: unknown
+    dependencyGraph?: unknown,
+    inputs?: ReadInputs
 ): Promise<LeanIndex> {
     const projects = leanProjects(config);
     const diagnostics: LeanIndexDiagnostic[] = [];
@@ -290,7 +293,7 @@ export async function scanLeanWorkspace(
 
             let files: string[];
             try {
-                files = await collectLeanFiles(absoluteSourceRoot);
+                files = await collectLeanFiles(absoluteSourceRoot, [], inputs);
             } catch (error: any) {
                 diagnostics.push({
                     severity: 'error',
@@ -305,6 +308,7 @@ export async function scanLeanWorkspace(
                 const filePath = toPosix(path.relative(workspaceRoot, absoluteFile));
                 if (scannedFiles.has(filePath)) continue;
                 scannedFiles.add(filePath);
+                await inputs?.track(absoluteFile);
                 const source = await fs.readFile(absoluteFile, 'utf8');
                 projectSourceParts.push(`${filePath}\u0000${source}`);
                 const declarations = declarationsFromLeanSource(source, project, filePath, diagnostics);

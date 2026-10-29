@@ -440,12 +440,14 @@ export class ReaderLeanReview {
         if (this.active && filePath !== this.active.filePath) this.hide(false, preserveIntent);
     }
 
-    async open(id: string, returnFocus?: HTMLElement): Promise<void> {
+    async open(id: string, returnFocus?: HTMLElement, prefetched?: LeanReviewResponse): Promise<void> {
         this.pageQueueMode = false;
         const identity = this.activate(id, returnFocus); if (!identity) return;
         this.render(); this.section.querySelector<HTMLElement>('h2')?.focus();
         if (!this.queueReady) void this.loadQueue(identity);
-        await this.load(identity);
+        if (prefetched?.id === identity.id && prefetched.projectToken === identity.projectId && prefetched.formal.filePath === identity.filePath) {
+            this.showPayload(prefetched, identity);
+        } else await this.load(identity);
     }
 
     async openPageQueue(returnFocus?: HTMLElement): Promise<void> {
@@ -454,13 +456,13 @@ export class ReaderLeanReview {
         const request = ++this.queueRequest;
         this.queueOpen = true; this.render(); this.section.querySelector<HTMLElement>('h2')?.focus();
         try {
-            const response = await this.get<LeanReviewQueueResponse>('/api/lean-review/queue?filePath=' + encodeURIComponent(identity.filePath), identity.projectId);
+            const response = await this.get<LeanReviewQueueResponse>('/api/lean-review/queue?filePath=' + encodeURIComponent(identity.filePath) + '&includeFirst=1', identity.projectId);
             if (!this.matches(identity) || request !== this.queueRequest) return;
             if (response.projectToken !== identity.projectId) throw new Error(this.words().invalidResponse);
             this.queue = response.items;
             this.queueReady = true;
             const first = response.items.find(item => item.reviewFreshness !== 'current') || response.items[0];
-            if (first) await this.openQueueItem(first);
+            if (first) await this.openQueueItem(first, response.firstObject);
             else { this.emptyQueue = true; this.render(); }
         } catch (error) {
             if (!this.matches(identity) || request !== this.queueRequest) return;
@@ -579,16 +581,19 @@ export class ReaderLeanReview {
         try {
             const payload = await this.get<LeanReviewResponse>('/api/lean-review?id=' + encodeURIComponent(identity.id), projectToken, abort.signal);
             if (!this.matches(identity) || request !== this.loadRequest) return;
-            const sourceChanged = this.accept(payload, identity); this.loading = false; this.render();
-            if (sourceChanged) this.rebindSelectedSource();
-            if (payload.job && ['queued', 'running'].includes(payload.job.status)) {
-                this.job = payload.job; this.render(); this.pollJob(identity, payload.job.id);
-            }
+            this.showPayload(payload, identity);
         } catch (error) {
             if (!this.matches(identity) || request !== this.loadRequest || abort.signal.aborted) return;
             this.loading = false;
             this.message = this.words().failed + ' ' + (error instanceof Error ? error.message : String(error)); this.messageError = true;
             this.render();
+        }
+    }
+    private showPayload(payload: LeanReviewResponse, identity: RequestIdentity): void {
+        const sourceChanged = this.accept(payload, identity); this.loading = false; this.render();
+        if (sourceChanged) this.rebindSelectedSource();
+        if (payload.job && ['queued', 'running'].includes(payload.job.status)) {
+            this.job = payload.job; this.render(); this.pollJob(identity, payload.job.id);
         }
     }
     private async loadQueue(identity: RequestIdentity): Promise<void> {
@@ -831,10 +836,10 @@ export class ReaderLeanReview {
         }
         return queue;
     }
-    private async openQueueItem(item: LeanReviewQueueItem): Promise<void> {
+    private async openQueueItem(item: LeanReviewQueueItem, prefetched?: LeanReviewResponse): Promise<void> {
         const context = this.host.context();
         if (!this.active || !this.matches(this.active)) return;
-        if (item.filePath === context.filePath) { await this.open(item.id, this.returnFocus); return; }
+        if (item.filePath === context.filePath) { await this.open(item.id, this.returnFocus, prefetched); return; }
         const intent = { projectId: context.projectId, filePath: item.filePath, id: item.id, returnFocus: this.returnFocus };
         this.pendingNavigation = intent;
         try {

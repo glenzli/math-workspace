@@ -11,12 +11,13 @@ export interface PublicationReaderJob {
     phase: string;
     startedAt: string;
     finishedAt?: string;
+    profileId?: string; buildId?: string; manifestSha256?: string;
     result?: unknown;
     error?: string;
 }
 
 type ReaderPublicationService = Pick<PublicationService,
-    'inspect' | 'save' | 'saveMetadata' | 'plan' | 'build' | 'status' | 'reserveDoi' | 'attachZenodo' | 'reviewUpload' | 'upload' | 'publish' | 'verifyPublished' | 'readArtifact' | 'reviewRepository' | 'publishRepository' | 'verifyRepository'>;
+    'inspect' | 'save' | 'saveMetadata' | 'plan' | 'build' | 'status' | 'reserveDoi' | 'attachZenodo' | 'reviewUpload' | 'upload' | 'publish' | 'verifyPublished' | 'readArtifact' | 'reviewRepository' | 'publishRepository' | 'verifyRepository' | 'validatePackage' | 'cancelPackageRebuild'>;
 
 export interface PublicationReaderApiOptions { service?: (root: string) => ReaderPublicationService }
 
@@ -24,7 +25,7 @@ export class PublicationReaderError extends Error {
     constructor(message: string, readonly status = 400) { super(message); }
 }
 
-const ACTIONS = new Set(['save', 'save-metadata', 'review', 'build', 'reserve-doi', 'attach-zenodo', 'review-upload', 'upload', 'publish', 'verify-published', 'review-repository', 'publish-repository', 'verify-repository']);
+const ACTIONS = new Set(['save', 'save-metadata', 'review', 'build', 'reserve-doi', 'attach-zenodo', 'review-upload', 'upload', 'publish', 'verify-published', 'review-repository', 'publish-repository', 'verify-repository', 'validate-package', 'cancel-package-validation']);
 const ARTIFACTS = new Set<PublicationArtifact>(['publication.pdf', 'compiled.md', 'manifest.json', 'citation.json', 'source.zip', 'lean.zip', 'verification.json', 'CITATION.cff', 'release.json', 'checksums.sha256']);
 
 /** Admits one publication operation per captured project; modal navigation never owns the job. */
@@ -60,11 +61,18 @@ export class PublicationReaderApi {
         if (input.action === 'publish' && input.confirmedPublication !== true) throw new PublicationReaderError('Review this edition and explicitly confirm public publication.');
         if (input.action === 'publish-repository' && input.confirmedRepository !== true) throw new PublicationReaderError('Review the repository file and ref changes and explicitly confirm publication.');
         if (input.action === 'reserve-doi' && input.mode === 'new-version' && input.confirmedNewVersion !== true) throw new PublicationReaderError('Explicitly confirm a new version of the same work.');
+        if (input.action === 'validate-package' && input.confirmedRebuild !== true) throw new PublicationReaderError('Explicitly approve executing the frozen Lean package in a clean directory.');
+        if (input.action === 'cancel-package-validation') {
+            const job = this.jobs.get(root);
+            if (!job || job.action !== 'validate-package' || job.state !== 'running') throw new PublicationReaderError('No package rebuild is active.');
+            if (job.profileId !== input.profileId || job.buildId !== input.buildId || job.manifestSha256 !== input.manifestSha256) throw new PublicationReaderError('The active package rebuild identity changed.');
+            this.service(root).cancelPackageRebuild(input.profileId, input.buildId, input.manifestSha256); return job;
+        }
         if (this.jobs.get(root)?.state === 'running') throw new PublicationReaderError('A publication operation is already running in this project.', 409);
         // Freeze the admitted request so later UI or project changes cannot alter its authority.
         const body = JSON.parse(JSON.stringify(input));
         const job: PublicationReaderJob = { id: randomBytes(16).toString('hex'), action: body.action,
-            state: 'running', phase: 'Preparing', startedAt: new Date().toISOString() };
+            state: 'running', phase: 'Preparing', startedAt: new Date().toISOString(), ...(body.action === 'validate-package' ? { profileId: body.profileId, buildId: body.buildId, manifestSha256: body.manifestSha256 } : {}) };
         this.jobs.set(root, job);
         void (async () => {
             try {
@@ -84,6 +92,7 @@ export class PublicationReaderApi {
                     { pdfSha256: body.pdfSha256, remoteRevision: body.remoteRevision, uploadFingerprint: body.uploadFingerprint, manifestSha256: body.manifestSha256 });
                 else if (body.action === 'verify-published') job.result = await service.verifyPublished(body.profileId, body.buildId,
                     { pdfSha256: body.pdfSha256, recordId: body.recordId });
+                else if (body.action === 'validate-package') job.result = await service.validatePackage(body.profileId, body.buildId, { artifact: body.artifact, manifestSha256: body.manifestSha256, packageSha256: body.packageSha256, allowDependencies: body.allowDependencies === true, timeoutMs: body.timeoutMs }, { onProgress: message => { job.phase = message; } });
                 else if (body.action === 'review-repository') job.result = await service.reviewRepository(body.profileId, body.buildId, body.manifestSha256);
                 else if (body.action === 'publish-repository') job.result = await service.publishRepository(body.profileId, body.buildId, { manifestSha256: body.manifestSha256, fingerprint: body.fingerprint });
                 else if (body.action === 'verify-repository') job.result = await service.verifyRepository(body.profileId, body.buildId, body.manifestSha256);

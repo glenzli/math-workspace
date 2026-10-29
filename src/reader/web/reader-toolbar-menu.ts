@@ -241,7 +241,7 @@ export class ReaderToolbarMenu {
     }
 
     private enabledItems(): Array<HTMLButtonElement | HTMLSelectElement> {
-        return Array.from(this.active?.group.querySelectorAll<HTMLButtonElement | HTMLSelectElement>('button, select') || []).filter(item => !item.disabled);
+        return Array.from(this.active?.group.querySelectorAll<HTMLButtonElement | HTMLSelectElement>('button, select') || []).filter(item => !item.disabled && !item.hidden);
     }
 
     private focus(item: HTMLButtonElement | HTMLSelectElement | undefined): void {
@@ -259,7 +259,7 @@ export class ReaderToolbarMenu {
     }
 
     private open(category: CategoryMenu | undefined, last = false): void {
-        if (!category) return;
+        if (!category || category.trigger.hidden || (category.trigger as HTMLButtonElement).disabled) return;
         if (category !== this.active) { this.close(); this.beforeOpen(); }
         this.active = category; this.menu.hidden = false; category.group.hidden = false;
         this.menu.setAttribute('aria-labelledby', category.trigger.id);
@@ -276,7 +276,7 @@ export class ReaderToolbarMenu {
 
     close(restoreFocus = false): void {
         const category = this.active;
-        if (!category) return;
+        if (!category || category.trigger.hidden || (category.trigger as HTMLButtonElement).disabled) return;
         this.active = undefined; this.menu.hidden = true; category.group.hidden = true;
         category.trigger.setAttribute('aria-expanded', 'false'); category.trigger.classList.remove('is-active');
         this.menu.querySelectorAll<HTMLButtonElement | HTMLSelectElement>('button, select').forEach(control => control.tabIndex = -1);

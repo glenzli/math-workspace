@@ -1,6 +1,6 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import { findMathWorkspaceRoot } from '../project-root';
+import { resolveReaderTarget } from '../reader/open-target';
 import { dispatchReaderLocation, type ReaderLocationDispatch, type ReaderSourceLocation } from '../reader/location-bridge';
 
 const os = require('node:os');
@@ -151,9 +151,10 @@ function delay(milliseconds: number): Promise<void> {
 async function startReaderAndLocate(
     cliPath: string,
     rootPath: string,
-    location: ReaderSourceLocation
+    location: ReaderSourceLocation,
+    inputPath = rootPath
 ): Promise<ReaderLocationDispatch> {
-    const child = spawn(process.execPath, [cliPath, 'serve', rootPath, '--port', '0'], {
+    const child = spawn(process.execPath, [cliPath, 'serve', inputPath, '--port', '0'], {
         cwd: rootPath,
         detached: true,
         stdio: 'ignore'
@@ -201,8 +202,7 @@ async function openInput(rawInput: string, cliPath: string): Promise<void> {
     } catch (_error) {
         throw new Error('The selected Markdown file does not exist.');
     }
-    const rootPath = await findMathWorkspaceRoot(canonicalPath);
-    if (!rootPath) throw new Error('The selected file is not inside a prepared Math Workspace project.');
+    const { rootPath } = await resolveReaderTarget(canonicalPath);
     const filePath = path.relative(rootPath, canonicalPath).replaceAll(path.sep, '/');
     if (!filePath || filePath.startsWith('../') || path.isAbsolute(filePath)) {
         throw new Error('The selected file is outside its Math Workspace project.');
@@ -218,7 +218,7 @@ async function openInput(rawInput: string, cliPath: string): Promise<void> {
         console.log(`${existing.delivered > 0 ? 'Located in' : 'Opened'} Math Workspace: ${existing.url}`);
         return;
     }
-    const started = await startReaderAndLocate(cliPath, rootPath, location);
+    const started = await startReaderAndLocate(cliPath, rootPath, location, canonicalPath);
     if (started.delivered === 0) openExternal(started.url);
     console.log(`${started.delivered > 0 ? 'Located in' : 'Opened'} Math Workspace: ${started.url}`);
 }

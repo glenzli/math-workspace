@@ -13,9 +13,12 @@ import { ReaderArchive } from './reader-archive';
 import { ReaderPublication } from './reader-publication';
 import { ReaderCreatePage } from './reader-create-page';
 import { ReaderSearch } from './reader-search';
+import { ReaderPlainNavigation } from './reader-plain-navigation';
 import { ReaderChangeNavigation } from './reader-change-navigation';
 import {
     createFormalRenderer,
+    createReadingRenderer,
+    renderReadingDocument,
     bindFormalInterfaceLabels,
     updateFormalLeanMarkers,
     renderFormalDocument,
@@ -40,6 +43,8 @@ import { readerIcon, readerIconAction, replaceReaderButtonIcon, type ReaderIconN
 import { ReaderToolbarPanel } from './reader-toolbar-panel';
 import { ReaderToolbarMenu } from './reader-toolbar-menu';
 import { ReaderUncommittedChanges } from './reader-uncommitted';
+import { ReaderDocumentHistory } from './reader-document-history';
+import { readerPublishedVersion, readerPublicationCoverage, readerPublicationCoverageText, readerPublicationCoverageDescription } from './reader-publication-status';
 import { ReaderPageAnalysis } from './reader-page-analysis';
 import { ReaderPropositionReview, type ReaderPropositionReviewItem } from './reader-proposition-review';
 import { ReaderTooltip } from './reader-tooltip';
@@ -61,6 +66,9 @@ interface DefinitionSummary {
 }
 
 interface ReaderState {
+    mode?: 'workspace' | 'reading';
+    initialPagePath?: string;
+    configurationError?: string;
     projectId?: string;
     available?: boolean;
     revision: number;
@@ -76,6 +84,7 @@ interface ReaderState {
 }
 
 interface ReaderPagePayload {
+    readingPages?: ReaderPage[];
     revision: number;
     filePath: string;
     page?: ReaderPage;
@@ -243,7 +252,7 @@ const words = {
         noMainPages: '项目中暂无正文页面。可展开目录中的草稿区，选择草稿。',
         noMarkdownPages: '项目中暂无 Markdown 页面。',
         projectLauncherTitle: '打开 Math Workspace',
-        projectLauncherDescription: '选择一个已包含 .math-workspace/config.json 的项目目录。',
+        projectLauncherDescription: '选择本地文件夹。数学项目启用工作区功能，其他文档以阅读模式打开。',
         projectSelectionCancelled: '尚未选择项目。',
         leanAlignment: 'Lean 对齐',
         leanReview: 'Lean 对照',
@@ -267,12 +276,9 @@ const words = {
         documentStageStable: '稳定稿',
         documentStageChanged: '有改动',
         documentStageSinceStable: '稳定稿后有改动',
+        documentStageBaselineMissing: '稳定基线待确认',
         documentStageHint: '确认稳定稿会记住当前内容；后续修改自动显示为修订中，恢复确认时的内容则回到稳定稿。Git 提交不会自动确认稳定。',
         documentStageSaved: '已更新文档阶段',
-        documentStageMilestone: '版本里程碑',
-        documentStageMilestoneHint: '例如 RC1 或 v1',
-        documentStageRecord: '记录里程碑',
-        documentStageClear: '清除里程碑',
         draftCollectionSummary: (total: number) => total + ' 篇',
         expandDraftCollection: '展开草稿区',
         collapseDraftCollection: '收起草稿区',
@@ -434,7 +440,7 @@ const words = {
         noMainPages: 'No main pages in this project. Expand Drafts in the contents to choose a draft.',
         noMarkdownPages: 'No Markdown pages were found in this project.',
         projectLauncherTitle: 'Open Math Workspace',
-        projectLauncherDescription: 'Choose a project folder containing .math-workspace/config.json.',
+        projectLauncherDescription: 'Choose a local folder. Prepared projects enable workspace tools; other documents open in reading mode.',
         projectSelectionCancelled: 'No project was selected.',
         leanAlignment: 'Lean alignment',
         leanReview: 'Lean comparison',
@@ -458,12 +464,9 @@ const words = {
         documentStageStable: 'Stable draft',
         documentStageChanged: 'Changed',
         documentStageSinceStable: 'Changed since stable draft',
+        documentStageBaselineMissing: 'Stable baseline needs confirmation',
         documentStageHint: 'Confirming a stable draft remembers its content. Later edits show Revising; restoring the confirmed content restores Stable draft. Git commits do not confirm stability.',
         documentStageSaved: 'Document stage updated',
-        documentStageMilestone: 'Version milestone',
-        documentStageMilestoneHint: 'For example RC1 or v1',
-        documentStageRecord: 'Record milestone',
-        documentStageClear: 'Clear milestone',
         draftCollectionSummary: (total: number) => String(total),
         expandDraftCollection: 'Expand drafts',
         collapseDraftCollection: 'Collapse drafts',
@@ -604,21 +607,26 @@ function documentStageContent(stage: DocumentStage | undefined, language: Langua
     return content;
 }
 
+function documentChangeText(page: ReaderPage | undefined, language: Language): string {
+    const lifecycle = page?.lifecycle;
+    return lifecycle?.stableBaselineMissing ? words[language].documentStageBaselineMissing
+        : lifecycle?.publication && lifecycle.changedSincePublication ? language === 'zh' ? '有待发布的更新' : 'Unpublished updates'
+        : lifecycle?.changedSinceStable ? words[language].documentStageSinceStable : '';
+}
+
 function documentStatusText(page: ReaderPage | undefined, language: Language): string {
     const stage = documentStageLabel(page, language);
-    const checkpoint = page?.lifecycle?.checkpoint;
-    const changed = page?.lifecycle?.changedSinceStable ? words[language].documentStageSinceStable
-        : checkpoint && page?.lifecycle?.changedSinceCheckpoint ? words[language].documentStageChanged : '';
-    return [stage, checkpoint?.label, changed].filter(Boolean).join(' · ');
+    const published = page?.lifecycle?.publication;
+    return [stage, readerPublishedVersion(page), published ? (language === 'zh' ? '基于发布版 ' : 'Based on published edition ') + published.label : '', documentChangeText(page, language)].filter(Boolean).join(' · ');
 }
 
 function documentStatusBadge(page: ReaderPage | undefined, language: Language, interactive = false): HTMLElement | undefined {
     const lifecycle = page?.lifecycle;
-    if (page?.documentMode === 'draft') return undefined;
-    const hasState = !!lifecycle?.stage || !!lifecycle?.checkpoint;
+    if (page?.documentMode === 'draft' || page?.documentMode === 'reading') return undefined;
+    const hasState = !!lifecycle?.stage || !!lifecycle?.checkpoint || !!lifecycle?.publication || !!lifecycle?.milestoneCount;
     if (!interactive && !hasState) return undefined;
     const element = interactive ? document.createElement('button') : document.createElement('span');
-    element.className = 'reader-document-status' + (interactive ? ' is-interactive' : '') + (lifecycle?.changedSinceStable || lifecycle?.checkpoint && lifecycle.changedSinceCheckpoint ? ' is-changed' : '');
+    element.className = 'reader-document-status' + (interactive ? ' is-interactive' : '') + (documentChangeText(page, language) ? ' is-changed' : '');
     const status = documentStatusText(page, language);
     const description = words[language].documentStage + (language === 'en' ? ': ' : '：') + status;
     const describe = () => { const locale = readerPreferences.snapshot().language;
@@ -630,13 +638,13 @@ function documentStatusBadge(page: ReaderPage | undefined, language: Language, i
         (element as HTMLButtonElement).type = 'button';
         element.dataset.documentStatus = 'true';
         readerAttribute(element, 'aria-label', describe);
-        if (lifecycle?.checkpoint) {
+        if (lifecycle?.publication) {
             const checkpoint = document.createElement('span'); checkpoint.className = 'reader-document-checkpoint';
-            checkpoint.textContent = '· ' + lifecycle.checkpoint.label; element.append(checkpoint);
+            readerText(checkpoint, () => '· ' + readerPublishedVersion(page)); element.append(checkpoint);
         }
-        if (lifecycle?.changedSinceStable || lifecycle?.checkpoint && lifecycle.changedSinceCheckpoint) {
+        if (documentChangeText(page, language) && (!lifecycle?.publication || lifecycle?.stableBaselineMissing)) {
             const changed = document.createElement('span'); changed.className = 'reader-document-changed';
-            readerText(changed, () => '· ' + words[readerPreferences.snapshot().language][lifecycle.changedSinceStable ? 'documentStageSinceStable' : 'documentStageChanged']); element.append(changed);
+            readerText(changed, () => '· ' + documentChangeText(page, readerPreferences.snapshot().language)); element.append(changed);
         }
     } else {
         element.classList.add('is-compact');
@@ -708,6 +716,8 @@ class ReaderApplication {
     private formulaLayout: ReaderFormulaLayout | undefined;
     private readonly root = document.getElementById('reader-app') as HTMLElement;
     private readonly markdown = createFormalRenderer();
+    private readonly readingMarkdown = createReadingRenderer();
+    private plainNavigation?: ReaderPlainNavigation;
     private state: ReaderState | undefined;
     private page: ReaderPagePayload | undefined;
     private currentPath = '';
@@ -735,6 +745,7 @@ class ReaderApplication {
     private toolbarPanel!: ReaderToolbarPanel;
     private toolbarMenu!: ReaderToolbarMenu;
     private uncommitted!: ReaderUncommittedChanges;
+    private documentHistory!: ReaderDocumentHistory;
     private pageAnalysis!: ReaderPageAnalysis;
     private fullSearch!: ReaderSearch;
     private changeNavigation!: ReaderChangeNavigation;
@@ -772,7 +783,7 @@ class ReaderApplication {
         const initialScroll = Number(new URLSearchParams(readerSearch()).get('readerScroll')) || 0;
         const initialLocation = querySourceLocation();
         const requested = this.pageForPath(queryPath());
-        const initialPath = requested && (!isReaderPageRestored() || requested.documentMode !== 'draft')
+        const initialPath = this.readingOnly ? (queryPath() || this.state?.initialPagePath || this.defaultPagePath()) : requested && (!isReaderPageRestored() || requested.documentMode !== 'draft')
             ? requested.filePath : this.defaultPagePath();
         if (!initialPath) {
             this.uncommitted?.bind();
@@ -780,7 +791,11 @@ class ReaderApplication {
             this.page = undefined;
             this.currentPath = '';
             this.pageTitle.replaceChildren();
-            readerText(this.article, () => this.state?.pages.length ? this.dictionary().noMainPages : this.dictionary().noMarkdownPages);
+            if (this.readingOnly) {
+                const mode = document.createElement('span'); mode.className = 'reader-reading-mode';
+                readerText(mode, () => this.uiLanguage === 'en' ? 'Reading mode' : '阅读模式'); this.pageTitle.append(mode);
+            }
+            readerText(this.article, () => this.readingOnly ? (this.uiLanguage === 'en' ? 'Browse the folder to open a Markdown document.' : '浏览文件夹，选择要阅读的 Markdown 文档。') : this.state?.pages.length ? this.dictionary().noMainPages : this.dictionary().noMarkdownPages);
             return;
         }
         this.selectedPagePaths = [initialPath];
@@ -822,6 +837,10 @@ class ReaderApplication {
         this.main = this.root.querySelector('#reader-main') as HTMLElement;
         this.article = this.root.querySelector('#reader-article') as HTMLElement;
         this.pageTitle = this.root.querySelector('#reader-page-title') as HTMLElement;
+        this.plainNavigation = new ReaderPlainNavigation(this.root.querySelector('#reader-page-nav')!, {
+            context: () => ({ project: this.state?.projectId, token: this.state?.requestToken, language: this.uiLanguage, pages: this.state?.pages || [], currentPath: this.currentPath }),
+            request: readerFetch, open: path => this.openPage(path, 'push'), report: message => this.reportLive(message)
+        });
         this.liveStatus = this.root.querySelector('#reader-live') as HTMLElement;
         this.toolbarMenu = new ReaderToolbarMenu(this.root, () => this.dictionary(), () => this.prepareToolbarView('menu'), readerPreferences);
         this.pageAnalysis = new ReaderPageAnalysis(readerFetch);
@@ -834,16 +853,24 @@ class ReaderApplication {
             render: (source, previous) => renderFormalDocument(this.markdown, source, { currentFilePath: this.page?.filePath || '', labels: previous?.labels || this.page?.labels || {}, pages: previous?.pages || this.state?.pages || [], language: this.state?.language || 'zh' }).html,
             beforeOpen: () => this.prepareToolbarView('change-preview')
         });
+        this.documentHistory = new ReaderDocumentHistory({
+            context: () => this.page && !this.symbolAuditReportOpen ? { filePath: this.page.filePath, sourceHash: this.page.sourceHash, project: this.state?.projectId || '', token: this.state?.requestToken || '', language: this.uiLanguage } : undefined,
+            request: readerFetch, article: () => this.article,
+            render: (source, previous) => renderFormalDocument(this.markdown, source, { currentFilePath: this.page?.filePath || '', labels: previous?.labels || this.page?.labels || {}, pages: previous?.pages || this.state?.pages || [], language: this.state?.language || 'zh' }).html,
+            beforeOpen: () => this.prepareToolbarView('history-preview'),
+            saved: async () => { const filePath = this.page?.filePath; this.toolbarPanel.close(); await this.refreshState(); if (filePath) await this.openPage(filePath, 'replace', '', true); },
+            report: message => this.reportLive(message)
+        });
         const searchTrigger = this.root.querySelector<HTMLButtonElement>('#reader-search')!; replaceReaderButtonIcon(searchTrigger, 'search');
         this.fullSearch = new ReaderSearch(searchTrigger, {
-            context: () => ({ projectId: this.state?.projectId, requestToken: this.state?.requestToken, revision: this.state?.revision, language: this.uiLanguage }),
+            context: () => ({ projectId: this.state?.projectId, requestToken: this.state?.requestToken, revision: this.state?.revision, language: this.uiLanguage, filePath: this.readingOnly ? this.currentPath : undefined }),
             request: readerFetch, beforeOpen: () => this.prepareToolbarView('search'),
             openResult: hit => this.openPage(hit.filePath, 'push', '', false, { line: hit.startLine }),
             renderFormula: latex => renderReaderFormula({ latex, display: true }), report: message => this.reportLive(message)
         });
         this.tooltip = new ReaderTooltip();
         this.tooltip.bind(this.root);
-        window.addEventListener('pagehide', () => { this.formulaLayout?.dispose(); this.createPage?.close(false); this.fullSearch?.close(false); this.changeNavigation?.closePreview(false); });
+        window.addEventListener('pagehide', () => { this.formulaLayout?.dispose(); this.createPage?.close(false); this.fullSearch?.close(false); this.changeNavigation?.closePreview(false); this.documentHistory?.close(); });
         window.addEventListener('pageshow', event => { if (event.persisted && this.page && !this.symbolAuditReportOpen) this.mountArticleFormulaLayout(); });
         window.addEventListener('pagehide', event => { this.pageAnalysis.cancel(); if (event.persisted) this.uncommitted.pause(); else this.uncommitted.dispose(); });
         window.addEventListener('pageshow', event => { if (event.persisted) { this.uncommitted.resume(); this.bindPageAnalysis(); } });
@@ -872,7 +899,7 @@ class ReaderApplication {
             canAdaptFormula: formula => this.formulaLayout?.canAdapt(formula) || false,
             isFormulaAdapted: formula => this.formulaLayout?.isAdapted(formula) || false,
             toggleFormulaLayout: formula => this.formulaLayout?.toggle(formula) || Promise.resolve(),
-            canCompare: location => this.changeNavigation.canCompare(location),
+            canCompare: location => !this.readingOnly && this.changeNavigation.canCompare(location),
             compare: (location, trigger) => this.changeNavigation.openComparison(location, trigger),
             reference: async (location, markdown) => {
                 try {
@@ -1025,10 +1052,13 @@ class ReaderApplication {
             this.updateInterfaceLanguage();
         });
         this.disposePreferences = disposePreferences;
-        window.addEventListener('pagehide', event => { if (!event.persisted) disposePreferences(); });
+        window.addEventListener('pagehide', event => { if (!event.persisted) { disposePreferences(); this.plainNavigation?.reset(); } });
         this.updateToolbarLabels();
 
     }
+
+    private get readingOnly(): boolean { return this.state?.mode === 'reading'; }
+    private navigationFilterLabel(): string { return this.readingOnly ? (this.uiLanguage === 'en' ? 'Filter documents' : '筛选文档') : this.dictionary().search; }
 
     private get uiLanguage(): Language { return readerPreferences.snapshot().language; }
 
@@ -1044,6 +1074,8 @@ class ReaderApplication {
         this.formulaLayout?.setLanguage(this.uiLanguage);
         this.uncommitted?.updateLanguage();
         this.fullSearch?.contextChanged(); this.changeNavigation?.update();
+        this.documentHistory?.update();
+        if (this.readingOnly) this.plainNavigation?.render((this.root.querySelector('#reader-page-filter') as HTMLInputElement)?.value || '');
         if (this.symbolAuditReportOpen) { this.article.lang = this.uiLanguage; document.title = this.dictionary().symbolAuditOpenReport + ' — Math Workspace'; }
         refreshReaderLabels(document.body);
         this.toolbarPanel?.reposition();
@@ -1065,7 +1097,7 @@ class ReaderApplication {
         if (url.startsWith('/api/symbol-audit') && this.state?.requestToken) {
             headers['x-math-workspace-token'] = this.state.requestToken;
         }
-        if ((url === '/api/document-state' || url === '/api/projects/recent/remove') && this.state?.requestToken) {
+        if ((url === '/api/document-state' || url === '/api/projects/recent/remove' || url === '/api/reading/only') && this.state?.requestToken) {
             headers['x-math-workspace-token'] = this.state.requestToken;
         }
         const response = await readerFetch(url, {
@@ -1098,10 +1130,12 @@ class ReaderApplication {
         if (projectChanged || this.state?.requestToken !== state.requestToken) this.uncommitted?.bind();
         const formulaContextChanged = projectChanged || this.state?.requestToken !== state.requestToken || this.state?.language !== state.language;
         if (this.toolbarPanel?.isActive('chapters')) this.toolbarPanel.close(this.titleNavigationHasFocus());
-        if (projectChanged) this.toolbarMenu?.close();
+        if (projectChanged) { this.toolbarMenu?.close(); this.plainNavigation?.reset(); }
         if (formulaContextChanged) this.formulaLayout?.dispose();
         this.state = state;
-        this.uncommitted?.bindProject(state.projectId ? { project: state.projectId, token: state.requestToken || '', revision: state.revision } : undefined);
+        if (this.readingOnly) this.uncommitted?.setEnabled(false);
+        if (this.readingOnly && projectChanged && window.innerWidth <= 700) this.setNavigationCollapsed(true, false);
+        this.uncommitted?.bindProject(!this.readingOnly && state.projectId ? { project: state.projectId, token: state.requestToken || '', revision: state.revision } : undefined);
         this.changeNavigation?.update();
         if (formulaContextChanged && !projectChanged && this.page && !this.symbolAuditReportOpen) this.mountArticleFormulaLayout();
         this.archive?.contextChanged();
@@ -1110,7 +1144,7 @@ class ReaderApplication {
         this.createPage?.contextChanged();
         this.fullSearch?.contextChanged();
         const dictionary = this.dictionary();
-        readerAttribute((this.root.querySelector('#reader-page-filter') as HTMLInputElement), 'placeholder', () => this.dictionary().search);
+        readerAttribute((this.root.querySelector('#reader-page-filter') as HTMLInputElement), 'placeholder', () => this.navigationFilterLabel());
         this.renderNavigation((this.root.querySelector('#reader-page-filter') as HTMLInputElement).value);
         this.updateToolbarLabels();
         readerViewStateChanged();
@@ -1130,7 +1164,7 @@ class ReaderApplication {
         const title = document.createElement('h1');
         readerText(title, () => this.dictionary().projectLauncherTitle);
         const description = document.createElement('p');
-        readerText(description, () => (typeof message === 'function' ? message() : message) || this.dictionary().projectLauncherDescription);
+        readerText(description, () => this.state?.configurationError ? (this.uiLanguage === 'en' ? 'The project configuration could not be read. You can open the documents in reading mode.' : '项目配置无法读取。可以先以阅读模式打开文档。') : (typeof message === 'function' ? message() : message) || this.dictionary().projectLauncherDescription);
         const choose = document.createElement('button');
         choose.type = 'button';
         choose.className = 'reader-project-choose';
@@ -1171,7 +1205,11 @@ class ReaderApplication {
                 recent.append(row);
             });
         }
-        panel.append(title, description, choose, recentHeading, recent);
+        if (this.state?.configurationError) {
+            const detail = document.createElement('pre'); detail.className = 'reader-configuration-error'; detail.textContent = this.state.configurationError;
+            const read = document.createElement('button'); read.type = 'button'; read.className = 'reader-project-choose'; read.dataset.readingOnly = 'true';
+            readerText(read, () => this.uiLanguage === 'en' ? 'Open in reading mode' : '仅阅读'); panel.append(title, description, detail, read, choose);
+        } else panel.append(title, description, choose, recentHeading, recent);
         this.article.append(panel);
     }
 
@@ -1231,11 +1269,11 @@ class ReaderApplication {
     private updateToolbarLabels(): void {
         const dictionary = this.dictionary();
         this.toolbarMenu?.updateLabels();
-        readerAttribute(this.root.querySelector('#reader-sidebar'), 'aria-label', () => this.dictionary().projectNavigation);
+        readerAttribute(this.root.querySelector('#reader-sidebar'), 'aria-label', () => this.readingOnly ? (this.uiLanguage === 'en' ? 'Document navigation' : '文档导航') : this.dictionary().projectNavigation);
         const filter = this.root.querySelector<HTMLInputElement>('#reader-page-filter');
-        if (filter) { readerAttribute(filter, 'placeholder', () => this.dictionary().search); readerAttribute(filter, 'aria-label', () => this.dictionary().search); }
+        if (filter) { readerAttribute(filter, 'placeholder', () => this.navigationFilterLabel()); readerAttribute(filter, 'aria-label', () => this.navigationFilterLabel()); }
         const filterLabel = this.root.querySelector('.reader-filter .sr-only');
-        if (filterLabel) readerText(filterLabel, () => this.dictionary().search);
+        if (filterLabel) readerText(filterLabel, () => this.navigationFilterLabel());
         this.createPage?.contextChanged();
         readerAttribute(this.root.querySelector('.reader-tools'), 'aria-label', () => this.dictionary().readerTools);
         this.updateExpandReaderButton();
@@ -1264,7 +1302,6 @@ class ReaderApplication {
         readerAttribute(increase, 'aria-label', () => this.dictionary().increaseFont);
         this.updateNavigationToggle();
         this.updateSourceLineNumberToggle();
-        this.updateDraftToolbarAvailability();
         const leanReviewButton = this.root.querySelector<HTMLButtonElement>('#reader-lean-review');
         if (leanReviewButton) {
             replaceReaderButtonIcon(leanReviewButton, 'lean-compare');
@@ -1282,10 +1319,15 @@ class ReaderApplication {
             publicationButton.dataset.readerTooltip = label;
             publicationButton.disabled = !this.state?.projectId;
         }
+        this.updateDraftToolbarAvailability();
         this.toolbarMenu?.refreshFocus();
     }
 
     private updateDraftToolbarAvailability(): void {
+        const selectors = '#reader-create-page, #reader-lean-review, [data-tool-menu="reference"], [data-tool-menu="review"], [data-tool-menu="edition"], #reader-uncommitted';
+        this.root.querySelectorAll<HTMLButtonElement>(selectors).forEach(button => { button.hidden = this.readingOnly; button.disabled = this.readingOnly; });
+        this.root.classList.toggle('is-reading-mode', this.readingOnly);
+        if (this.readingOnly) { this.toolbarMenu?.refreshFocus(); return; }
         const isDraft = this.page?.page.documentMode === 'draft';
         const unavailablePanels = new Set(['definitions', 'symbols', 'propositions', 'symbol-audit']);
         const dictionary = this.dictionary();
@@ -1346,7 +1388,7 @@ class ReaderApplication {
     private updateNavigationToggle(): void {
         const toggle = this.root.querySelector('#reader-navigation-toggle') as HTMLButtonElement | null;
         if (!toggle) return;
-        const label = this.navigationCollapsed ? this.dictionary().showNavigation : this.dictionary().hideNavigation;
+        const label = this.readingOnly ? this.uiLanguage === 'en' ? (this.navigationCollapsed ? 'Show document navigation' : 'Hide document navigation') : (this.navigationCollapsed ? '显示文档导航' : '隐藏文档导航') : this.navigationCollapsed ? this.dictionary().showNavigation : this.dictionary().hideNavigation;
         toggle.dataset.tooltip = label;
         toggle.setAttribute('aria-label', label);
         toggle.setAttribute('aria-expanded', String(!this.navigationCollapsed));
@@ -1422,6 +1464,7 @@ class ReaderApplication {
     }
 
     private formalSelectedPagePaths(): string[] {
+        if (this.readingOnly) return [];
         return this.selectedPagePaths.filter(filePath => this.pageForPath(filePath)?.documentMode !== 'draft');
     }
 
@@ -1475,6 +1518,7 @@ class ReaderApplication {
     }
 
     private openNavigationContextMenu(clientX: number, clientY: number): void {
+        if (this.readingOnly) return;
         this.closeNavigationContextMenu();
         const filePaths = this.formalSelectedPagePaths();
         if (filePaths.length === 0) {
@@ -1581,6 +1625,7 @@ class ReaderApplication {
 
     private renderNavigation(query = ''): void {
         if (!this.state) return;
+        if (this.readingOnly) { this.plainNavigation?.render(query); return; }
         const normalized = normalizeQuery(query);
         const groups: Array<{ key: string; name: string; pages: ReaderPage[] }> = [];
         this.state.pages.filter(page => (
@@ -1630,7 +1675,17 @@ class ReaderApplication {
                 toggle.append(readerIcon(isCollapsed ? 'chevron-down' : 'chevron-up', 13));
                 heading.append(headingText, summary, toggle);
             } else {
-                heading.append(headingText, summary);
+                const allPages = this.state!.pages.filter(page => page.documentMode !== 'draft' && page.bookKey === pages[0]?.bookKey && page.volumeKey === pages[0]?.volumeKey);
+                const coverage = readerPublicationCoverage(allPages);
+                heading.append(headingText);
+                if (coverage.published) {
+                    const badge = document.createElement('span'); badge.className = 'reader-nav-publication';
+                    readerText(badge, () => readerPublicationCoverageText(coverage, this.uiLanguage));
+                    readerAttribute(badge, 'title', () => readerPublicationCoverageDescription(coverage, this.uiLanguage));
+                    readerAttribute(badge, 'aria-label', () => readerPublicationCoverageText(coverage, this.uiLanguage) + ' · ' + readerPublicationCoverageDescription(coverage, this.uiLanguage));
+                    heading.append(badge);
+                }
+                heading.append(summary);
             }
             group.append(heading);
             if (isCollapsed) {
@@ -1698,7 +1753,7 @@ class ReaderApplication {
         preserveScroll = false,
         sourceLocation?: ReaderSourceLocation
     ): Promise<void> {
-        if (!this.state || !this.state.pages.some(page => page.filePath === filePath)) return;
+        if (!this.state || (!this.readingOnly && !this.state.pages.some(page => page.filePath === filePath))) return;
         if (!this.selectedPagePaths.includes(filePath)) {
             this.selectedPagePaths = [filePath];
             this.selectionAnchorPath = filePath;
@@ -1722,8 +1777,12 @@ class ReaderApplication {
         try {
             const page = await this.fetchJson<ReaderPagePayload>('/api/page?path=' + encodeURIComponent(filePath));
             if (requestId !== this.pageRequestId) return;
+            if (this.readingOnly && page.readingPages) this.state = { ...this.state!, pages: page.readingPages, revision: page.revision };
             this.page = page;
+            this.documentHistory?.update();
             this.currentPath = filePath;
+            if (this.readingOnly && window.innerWidth <= 700) this.setNavigationCollapsed(true, false);
+            this.fullSearch?.contextChanged();
             this.updateHistory(filePath, effectiveHistoryMode, sourceLocation);
             this.renderNavigation((this.root.querySelector('#reader-page-filter') as HTMLInputElement).value);
             this.renderArticle();
@@ -1776,7 +1835,7 @@ class ReaderApplication {
         const title = this.page.page?.displayHeading || this.page.page?.title || this.page.filePath;
         const titleLabel = document.createElement('span');
         titleLabel.className = 'reader-page-title-label';
-        titleLabel.innerHTML = renderFormalInline(this.markdown, title, this.renderOptions(this.page.filePath, this.page.labels));
+        titleLabel.innerHTML = this.readingOnly ? this.readingMarkdown.renderInline(title) : renderFormalInline(this.markdown, title, this.renderOptions(this.page.filePath, this.page.labels));
         const documentStatus = documentStatusBadge(this.page.page, this.uiLanguage, true);
         const fileStatus = document.createElement('span'); fileStatus.className = 'reader-file-status'; fileStatus.dataset.fileStatus = this.page.filePath;
         const navigation = this.titleNavigationScope();
@@ -1797,17 +1856,20 @@ class ReaderApplication {
         }
         const titleParts: Node[] = titleTrigger ? [titleTrigger] : [titleLabel, fileStatus];
         if (documentStatus) titleParts.push(documentStatus);
-        titleParts.push(pageIntegrationGlyph(this.page.page, this.uiLanguage));
+        if (this.readingOnly) {
+            const mode = document.createElement('span'); mode.className = 'reader-reading-mode';
+            readerText(mode, () => this.uiLanguage === 'en' ? 'Reading mode' : '阅读模式'); titleParts.push(mode);
+        } else titleParts.push(pageIntegrationGlyph(this.page.page, this.uiLanguage));
         this.pageTitle.replaceChildren(...titleParts);
         if (restoreTitleFocus) (titleTrigger || this.pageTitle.querySelector<HTMLElement>('button'))?.focus({ preventScroll: true });
         const descriptor = this.page.page?.documentMode === 'draft'
             ? (this.page.page?.documentCollectionTitle || 'Draft collection')
             : pageIntegrationTooltip(this.page.page, this.uiLanguage);
-        readerAttribute(this.pageTitle, 'aria-label', () => title + ' — ' + (this.page?.page?.documentMode === 'draft'
+        readerAttribute(this.pageTitle, 'aria-label', () => title + ' — ' + (this.readingOnly ? (this.uiLanguage === 'en' ? 'Reading mode' : '阅读模式') : this.page?.page?.documentMode === 'draft'
             ? (this.page.page.documentCollectionTitle || 'Draft collection') : pageIntegrationTooltip(this.page?.page, this.uiLanguage))
             + (this.uncommitted.fileLabel(this.page?.filePath || '') ? ' — ' + this.uncommitted.fileLabel(this.page?.filePath || '') : ''));
         document.title = title + ' — Math Workspace';
-        const rendered = renderFormalDocument(this.markdown, this.page.content, {
+        const rendered = (this.readingOnly ? renderReadingDocument : renderFormalDocument)(this.readingOnly ? this.readingMarkdown : this.markdown, this.page.content, {
             currentFilePath: this.page.filePath,
             labels: this.page.labels,
             pages: this.state.pages,
@@ -1820,7 +1882,7 @@ class ReaderApplication {
         this.formulaLayout?.dispose();
         this.article.lang = this.state.language;
         this.article.innerHTML = rendered.html;
-        this.uncommitted.bind({ filePath: this.page.filePath, sourceHash: this.page.sourceHash, project: this.state.projectId || '', token: this.state.requestToken || '' });
+        this.uncommitted.bind(this.readingOnly ? undefined : { filePath: this.page.filePath, sourceHash: this.page.sourceHash, project: this.state.projectId || '', token: this.state.requestToken || '' });
         this.renderFileChangeBadges();
         bindFormalInterfaceLabels(this.article, this.page.dependencyMarkers || {}, () => this.uiLanguage);
         this.disposeFigures = mountReaderFigures(this.article, () => this.uiLanguage);
@@ -1945,6 +2007,7 @@ class ReaderApplication {
     }
 
     private openPanel(view: string, trigger: HTMLElement): void {
+        if (this.readingOnly && view !== 'contents') return;
         if (!this.state) return;
         if (this.page?.page.documentMode === 'draft'
             && ['definitions', 'symbols', 'propositions', 'symbol-audit'].includes(view)) return;
@@ -1963,6 +2026,7 @@ class ReaderApplication {
     }
 
     private titleNavigationScope(): { title: string; pages: ReaderPage[] } | undefined {
+        if (this.readingOnly) return;
         if (!this.state || !this.page || this.symbolAuditReportOpen) return;
         const current = this.pageForPath(this.page.filePath);
         if (!current) return;
@@ -2049,7 +2113,7 @@ class ReaderApplication {
         }
     }
 
-    private prepareToolbarView(view: 'menu' | 'panel' | 'lean' | 'archive' | 'publication' | 'create-page' | 'search' | 'change-preview'): void {
+    private prepareToolbarView(view: 'menu' | 'panel' | 'lean' | 'archive' | 'publication' | 'create-page' | 'search' | 'change-preview' | 'history-preview'): void {
         if (view !== 'menu') this.toolbarMenu?.close();
         if (view !== 'panel') this.toolbarPanel?.close();
         if (view !== 'lean') this.leanReview?.close(false);
@@ -2058,12 +2122,13 @@ class ReaderApplication {
         if (view !== 'create-page') this.createPage?.close(false);
         if (view !== 'search') this.fullSearch?.close(false);
         if (view !== 'change-preview') this.changeNavigation?.closePreview(false);
+        if (view !== 'history-preview') this.documentHistory?.closePreview(false);
     }
 
     private openDocumentStage(trigger: HTMLElement): void {
         const page = this.page?.page;
         if (!page || !this.state) return;
-        if (page.documentMode === 'draft') return;
+        if (this.readingOnly || page.documentMode === 'draft') return;
         this.prepareToolbarView('panel');
         const dictionary = this.dictionary();
         this.toolbarPanel.open('document-stage', trigger, () => this.dictionary().documentStage, content => {
@@ -2082,35 +2147,18 @@ class ReaderApplication {
                 button.addEventListener('click', () => void this.saveDocumentStage({ stage }));
                 stages.append(button);
             });
-            const checkpoint = document.createElement('div');
-            checkpoint.className = 'reader-document-stage-checkpoint';
-            const input = document.createElement('input');
-            input.className = 'reader-panel-search';
-            readerAttribute(input, 'placeholder', () => this.dictionary().documentStageMilestoneHint);
-            input.value = page.lifecycle?.checkpoint?.label || '';
-            const record = document.createElement('button');
-            record.type = 'button';
-            record.className = 'reader-symbol-audit-button';
-            readerText(record, () => this.dictionary().documentStageRecord);
-            record.addEventListener('click', () => void this.saveDocumentStage({ checkpointLabel: input.value }));
-            checkpoint.append(input, record);
-            content.append(summary, hint, stages, checkpoint);
-            if (page.lifecycle?.checkpoint) {
-                const clear = document.createElement('button');
-                clear.type = 'button';
-                clear.className = 'reader-document-stage-clear';
-                readerText(clear, () => this.dictionary().documentStageClear);
-                clear.addEventListener('click', () => void this.saveDocumentStage({ clearCheckpoint: true }));
-                content.append(clear);
-            }
+            const publicationHint = document.createElement('p'); publicationHint.className = 'reader-document-stage-hint';
+            readerText(publicationHint, () => this.uiLanguage === 'zh' ? '版本记录由发布流程生成；“+”表示当前稿相对发布版有修改。' : 'Version records come from publication; “+” means this manuscript differs from the published edition.');
+            content.append(summary, hint, stages, publicationHint);
+            this.documentHistory.mount(content);
         });
     }
 
-    private async saveDocumentStage(update: { stage?: 'draft' | 'revising' | 'stable'; checkpointLabel?: string; clearCheckpoint?: boolean }): Promise<void> {
+    private async saveDocumentStage(update: { stage: 'draft' | 'revising' | 'stable' }): Promise<void> {
         if (!this.page) return;
         const filePath = this.page.filePath;
         try {
-            await this.postJson('/api/document-state', { filePath, ...update });
+            await this.postJson('/api/document-state', { filePath, expectedContentHash: this.page.sourceHash, ...update });
             this.toolbarPanel.close();
             await this.refreshState();
             await this.openPage(filePath, 'replace', '', true);
@@ -2518,6 +2566,7 @@ class ReaderApplication {
         this.root.addEventListener('click', event => {
             const target = event.target as HTMLElement | null;
             if (!target) return;
+            if (target.closest('[data-reading-only]')) { void this.chooseProject('/api/reading/only'); return; }
             const projectPicker = target.closest<HTMLElement>('[data-project-picker]');
             const draftCollectionToggle = target.closest<HTMLElement>('[data-draft-collection-toggle]');
             if (draftCollectionToggle?.dataset.draftCollectionToggle) {
