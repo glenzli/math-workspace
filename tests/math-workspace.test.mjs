@@ -2077,9 +2077,11 @@ async function testReaderMcpServer() {
         tools.tools.filter(tool => !['open_file', 'open_reader', 'open_workspace', 'reader_view', 'close_reader_view', 'reader_request', 'reader_updates'].includes(tool.name))
             .forEach(tool => assert.equal(tool._meta, undefined));
 
+        const chooser = await mcp.request('tools/call', { name: 'open', arguments: {} });
+        assert.equal(chooser.structuredContent.rootPath, undefined, 'A process cwd is not conversation context.');
         const launch = await mcp.request('tools/call', {
             name: 'open',
-            arguments: { pagePath: 'book1/01-foundations.md' }
+            arguments: { projectRoot: rootPath, pagePath: 'book1/01-foundations.md' }
         });
         assert.equal(launch.isError, undefined);
         assert.equal(launch.structuredContent.rootPath, rootPath);

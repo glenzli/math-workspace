@@ -17,6 +17,8 @@ import {
     FileCode2,
     FileOutput,
     FileWarning,
+    Folder,
+    FolderOpen,
     FoldVertical,
     FoldHorizontal,
     GitCompareArrows,
@@ -60,6 +62,9 @@ import {
 } from 'lucide';
 
 export type ReaderIconName =
+    | 'file'
+    | 'folder'
+    | 'folder-open'
     | 'arrow-left'
     | 'locate'
     | 'copy'
@@ -152,6 +157,9 @@ const ICONS: Record<ReaderIconName, IconNode> = {
     quote: MessageSquareQuote,
     'marker-pen': PenLine,
     'marker-select': TextCursor,
+    file: File,
+    folder: Folder,
+    'folder-open': FolderOpen,
     'marker-formal': MousePointer2,
     propositions: Workflow,
     contents: ListTree,

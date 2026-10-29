@@ -5,9 +5,12 @@ import path from 'node:path';
 import {createRequire} from 'node:module';
 import {build} from 'esbuild';
 import {readerToolbarHarness} from './reader-toolbar-menu.test.mjs';
+import {testReaderPlainNavigation} from './reader-plain-navigation.test.mjs';
 const require=createRequire(import.meta.url),repo=path.resolve(new URL('..',import.meta.url).pathname);
 
 export async function testReaderPlainMode(){
+    await testReadingDirectoryFiltering();
+    await testReaderPlainNavigation();
     const temporary=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'reader-plain-mode-')));
     const io=require('node:fs/promises'),child=require('node:child_process');
     const originals={readFile:io.readFile,readdir:io.readdir,spawn:child.spawn};
@@ -73,13 +76,13 @@ Inline $\alpha^2+\beta^2=1$ and \(x+y\).
         assert.match(rendered.html,/>7\.3 Reading mathematics</);assert.match(rendered.html,/#h-1111111111111111/);assert.match(rendered.html,/@h-2222222222222222/);
         assert.doesNotMatch(rendered.html,/class="formal-anchor|data-reader-lean-anchor|<script>/);assert.match(rendered.html,/data-reader-page="nested\/next.md"/);assert.match(rendered.html,/data-source-start-line/);
 
-        h=await readerToolbarHarness({renderer});h.app.readingMarkdown=plain;h.app.markdown=renderer.createFormalRenderer();h.app.currentPath='notes.md';
+        h=await readerToolbarHarness({renderer});h.setRequestHandler((route,init)=>get(route,init?.headers));h.app.readingMarkdown=plain;h.app.markdown=renderer.createFormalRenderer();h.app.currentPath='notes.md';
         h.app.applyState({...state,language:'en'});h.app.page=page;h.app.renderArticle();h.app.updateDraftToolbarAvailability();
         assert(h.app.pageTitle.textContent.includes('阅读模式')||h.app.pageTitle.textContent.includes('Reading mode'));
         assert.equal(h.find('.reader-document-status'),null);assert.equal(h.find('#reader-lean-review').hidden,true);assert.equal(h.find('#reader-create-page').hidden,true);
         assert.equal(h.find('[data-tool-menu="edition"]').hidden,true);assert.equal(h.find('[data-tool-menu="reference"]').hidden,true);
         assert.equal(h.find('#reader-uncommitted').hidden,true);assert.notEqual(h.find('[data-panel="contents"]').hidden,true);
-        h.preferences.setLanguage('en');h.app.updateInterfaceLanguage();assert.match(h.app.pageTitle.textContent,/Reading mode/);assert.match(h.find('.reader-reading-browse').textContent,/Browse folder/);
+        h.preferences.setLanguage('en');h.app.updateInterfaceLanguage();assert.match(h.app.pageTitle.textContent,/Reading mode/);assert.equal(h.find('.reader-reading-browse').getAttribute('aria-label'),'Refresh file tree');
         h.app.applyState({...state,mode:'workspace'});assert.equal(h.find('#reader-lean-review').hidden,false);assert.equal(h.find('[data-tool-menu="edition"]').hidden,false);
 
         io.readFile=originals.readFile;io.readdir=originals.readdir;child.spawn=originals.spawn;
@@ -97,5 +100,46 @@ Inline $\alpha^2+\beta^2=1$ and \(x+y\).
         h?.app.plainNavigation?.reset();h?.app.fullSearch?.dispose();h?.app.uncommitted?.dispose();h?.app.toolbarPanel?.dispose();h?.app.toolbarMenu?.dispose();h?.restore();
         for(const server of servers)await server.close();await fs.rm(temporary,{recursive:true,force:true});
     }
+}
+export async function testReadingDirectoryFiltering(){
+    const temporary=await fs.mkdtemp(path.join(os.tmpdir(),'reader-directory-filter-'));
+    let source;
+    try{
+        await build({entryPoints:[repo+'/src/reader/plain-reader.ts'],outfile:temporary+'/source.cjs',bundle:true,platform:'node',format:'cjs',logLevel:'silent'});
+        const {PlainReaderSource}=require(temporary+'/source.cjs'),root=temporary+'/notes';
+        for(const directory of ['chapters/nested','public/manual','blocked','other','out'])await fs.mkdir(root+'/'+directory,{recursive:true});
+        await fs.writeFile(root+'/.gitignore','*.draft.md\nbuild/\nblocked/\n!blocked/keep.md\n/only-root.md\nchapters/*.md\n!chapters/keep.md\npublic/*\n!public/manual/\n\\#private.md\nspace\\ name.md\n');
+        await fs.writeFile(root+'/chapters/.gitignore','!local.md\nnested/**/tmp*.md\n');
+        const names=['README.md','upper.MD','draft.draft.md','only-root.md','#private.md','space name.md','image.svg','notes.txt','paper.pdf','module.lean','alternate.mdx','.hidden.md','chapters/hide.md','chapters/keep.md','chapters/local.md','chapters/nested/tmp1.md','chapters/nested/only-root.md','public/hidden.md','public/manual/README.md','blocked/keep.md','other/keep.md','out/generated.md'];
+        for(const name of names)await fs.writeFile(root+'/'+name,'# '+name+'\n');
+        await fs.writeFile(temporary+'/outside.md','# Outside');await fs.symlink(temporary+'/outside.md',root+'/link.md');
+        source=new PlainReaderSource(root);
+        const list=async directory=>(await source.directory(directory)).entries.map(entry=>entry.name);
+        const top=await list('');
+        assert.deepEqual(top,['chapters','other','public','README.md','upper.MD']);
+        assert.deepEqual(await list('chapters'),['nested','keep.md','local.md']);
+        assert.deepEqual(await list('chapters/nested'),['only-root.md']);
+        assert.deepEqual(await list('public'),['manual']);assert.deepEqual(await list('public/manual'),['README.md']);
+        assert.deepEqual(await list('other'),['keep.md']);
+        await assert.rejects(source.directory('blocked'),/excluded/);
+        await assert.rejects(source.directory('out'),/hidden/);
+        assert.deepEqual((await source.directory('chapters//nested')).entries.map(e=>e.name),['only-root.md']);
+        assert.equal(source.current().documents.size,0,'Filtering never loads Markdown content.');
+        // Match real Git, while also supporting the same .gitignore files outside a repository.
+        const {spawnSync}=require('node:child_process');
+        assert.equal(spawnSync('git',['init','-q',root]).status,0);
+        for(const directory of ['', 'chapters','chapters/nested','public','public/manual','other']){
+            const entries=await source.directory(directory),actual=new Set(entries.entries.map(e=>e.path));
+            for(const name of names.filter(n=>path.posix.dirname(n)===(directory||'.')&&n.toLowerCase().endsWith('.md')&&!path.posix.basename(n).startsWith('.'))){
+                const result=spawnSync('git',['-C',root,'-c','core.ignorecase=false','check-ignore','--no-index','--quiet','--',name]);
+                assert([0,1].includes(result.status),result.stderr.toString());
+                assert.equal(actual.has(name),result.status===1,name+' matches real Git ignore rules');
+            }
+        }
+        await fs.appendFile(root+'/.gitignore','upper.MD\n');assert(!(await list('')).includes('upper.MD'),'Refresh rereads modified ignore rules.');
+        await fs.mkdir(root+'/linked-rules');await fs.writeFile(temporary+'/external-ignore','*\n');await fs.symlink(temporary+'/external-ignore',root+'/linked-rules/.gitignore');await fs.writeFile(root+'/linked-rules/visible.md','# Visible');
+        assert.deepEqual(await list('linked-rules'),['visible.md'],'Ignore-file symlinks are not followed.');
+        console.log('Reading tree filters: nested/negated/escaped Gitignore rules, real Git equivalence, no-repository use, supported formats, symlinks and rule refresh passed.');
+    }finally{await source?.close();await fs.rm(temporary,{recursive:true,force:true});}
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===new URL(import.meta.url).pathname)await testReaderPlainMode();

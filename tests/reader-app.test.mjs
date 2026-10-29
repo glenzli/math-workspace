@@ -11,10 +11,12 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ListRootsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { pathToFileURL } from 'node:url';
+import { testReaderThreadContext } from './reader-thread-context.test.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 export async function testReaderApps() {
+    await testReaderThreadContext();
     await testReaderAppBridge();
     await testReaderViewRecovery();
     await testReaderReferences();
@@ -109,7 +111,15 @@ export async function testReaderApps() {
                 await fallback.connect(new StdioClientTransport({ command: process.execPath, args: [cli, 'mcp'], cwd,
                     env: { ...process.env, MATH_WORKSPACE_STATE: path.join(temporary, 'recent.json') }, stderr: 'pipe' }));
                 const seed = await fallback.callTool({ name: 'open_workspace', arguments: {} });
-                assert.deepEqual(seed._meta.reader, { launcher: false, projectRoot: await fs.realpath(cwd === temporary ? temporary : roots[0]) });
+                assert.deepEqual(seed._meta.reader, { launcher: true }, 'The process working directory is never a native entrypoint default.');
+                const explicit = await fallback.callTool({ name: 'open_reader', arguments: { projectRoot: roots[0] } });
+                assert.equal(explicit._meta.reader.projectRoot, await fs.realpath(roots[0]));
+                const unbound = await fallback.callTool({ name: 'open', arguments: {} });
+                assert.equal(unbound.structuredContent.rootPath, undefined, 'Browser expansion without context also keeps the chooser.');
+                const rejectedThread = await fallback.callTool({ name: 'open_reader', arguments: {}, _meta: { thread_id: '../invalid' } });
+                assert.deepEqual(rejectedThread._meta.reader, { launcher: true });
+                for (const name of ['open_reader', 'open']) assert.equal((await fallback.callTool({ name, arguments: { projectRoot: '.' } })).isError, true,
+                    'A relative path without conversation or explicit server context cannot be resolved against the plugin directory.');
             } finally { await fallback.close(); }
         }
         const open = async (viewKey, extra = {}) => {

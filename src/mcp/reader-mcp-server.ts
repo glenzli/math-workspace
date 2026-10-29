@@ -8,6 +8,7 @@ import { WorkspaceQueries } from './workspace-queries';
 import { registerReaderApp } from './reader-app';
 import { registerLeanAssistanceTools } from './lean-assistance-tools';
 import workspaceIcon from '../../media/plugin/math-workspace-file-handler-icon.png';
+import { readCodexThreadDirectory } from '../codex/thread-context';
 
 export interface ReaderMcpServerOptions {
     rootPath?: string;
@@ -35,7 +36,8 @@ class ReaderServerRegistry {
     constructor(private readonly options: ReaderMcpServerOptions) {}
 
     async open(projectRoot?: string, pagePath?: string): Promise<ReaderLaunch> {
-        const requestedRoot = projectRoot || this.options.rootPath || process.cwd();
+        const requestedRoot = projectRoot || this.options.rootPath;
+        if (!requestedRoot) return this.openLauncher();
         const target = await resolveReaderTarget(path.resolve(requestedRoot));
         const rootPath = target.rootPath;
         const page = normalizePagePath(pagePath || target.pagePath);
@@ -57,7 +59,7 @@ class ReaderServerRegistry {
         await Promise.all(servers.map(server => server.close()));
     }
 
-    private async openLauncher(): Promise<ReaderLaunch> {
+    async openLauncher(): Promise<ReaderLaunch> {
         const key = 'launcher';
         let reader = this.servers.get(key);
         if (!reader) {
@@ -174,7 +176,7 @@ export async function runReaderMcpServer(options: ReaderMcpServerOptions = {}): 
         title: 'Open Math Workspace',
         description: 'Open a local Markdown file or folder, with workspace tools for configured projects and reading mode otherwise.',
         inputSchema: {
-            projectRoot: z.string().optional().describe('Absolute or relative root of a project containing .math-workspace/config.json. Defaults to the MCP working directory.'),
+            projectRoot: z.string().optional().describe('Explicit local file or folder. Otherwise use the current conversation directory; without context, open the chooser.'),
             pagePath: z.string().optional().describe('Project-relative Markdown path to open, such as book/01-foundations.md.')
         },
         outputSchema: {
@@ -187,9 +189,17 @@ export async function runReaderMcpServer(options: ReaderMcpServerOptions = {}): 
             destructiveHint: false,
             openWorldHint: false
         },
-    }, async ({ projectRoot, pagePath }) => {
+    }, async ({ projectRoot, pagePath }, extra) => {
         try {
-            const launch = await registry.open(projectRoot, pagePath);
+            const thread = projectRoot ? { present: false, directory: undefined } : await readCodexThreadDirectory(extra._meta, { signal: extra.signal });
+            let requested = projectRoot || thread.directory;
+            if (requested && !path.isAbsolute(requested)) {
+                const context = await readCodexThreadDirectory(extra._meta, { signal: extra.signal });
+                const base = context.directory || (!context.present ? options.rootPath : undefined);
+                if (!base) throw new Error('Choose an absolute local file or folder, or open from a conversation with a local directory.');
+                requested = path.resolve(base, requested);
+            }
+            const launch = thread.present && !thread.directory ? await registry.openLauncher() : await registry.open(requested, pagePath);
             const target = launch.pagePath ? ` for ${launch.pagePath}` : '';
             return {
                 content: [{
@@ -210,7 +220,7 @@ export async function runReaderMcpServer(options: ReaderMcpServerOptions = {}): 
     });
 
     registerLeanAssistanceTools(server);
-    const readerApp = registerReaderApp(server, options.rootPath || process.cwd());
+    const readerApp = registerReaderApp(server, options.rootPath);
     const transport = new StdioServerTransport();
     let closing = false;
     const close = async () => {

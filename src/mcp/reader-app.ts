@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { resolveReaderTarget } from '../reader/open-target';
 import { ReaderAppGateway } from './reader-app-gateway';
 import { readerAppHtml } from './reader-app-html';
+import { readCodexThreadDirectory } from '../codex/thread-context';
 
 const { fileURLToPath } = require('node:url');
 
@@ -25,8 +26,11 @@ export function registerReaderApp(server: McpServer, defaultRoot?: string): Read
             }
         }] };
     });
-    const projectRoot = z.string().optional().describe('Local Markdown file or folder to open; prepared projects enable workspace tools. Otherwise use the local chooser.');
-    const currentProject = async (): Promise<string | undefined> => {
+    const projectRoot = z.string().optional().describe('Explicit local Markdown file or folder. Otherwise use the current conversation directory or host workspace; without context, show the local chooser.');
+    const currentProject = async (metadata?: unknown, signal?: unknown): Promise<string | undefined> => {
+        const thread = await readCodexThreadDirectory(metadata, { signal });
+        // An identified but unavailable thread must not open some other root.
+        if (thread.present) return thread.directory;
         if (!server.server.getClientCapabilities()?.roots) return defaultRoot;
         try {
             const { roots } = await server.server.listRoots(undefined, { timeout: 3000 });
@@ -67,16 +71,21 @@ export function registerReaderApp(server: McpServer, defaultRoot?: string): Read
             title: 'Math Workspace',
             description: entrypoint === 'global'
                 ? 'Open the current local project or Markdown folder; unconfigured documents use reading mode.'
-                : 'Open the existing Math Workspace Reader beside this conversation. Each panel keeps its own project and reading position.',
+                : 'Read the current conversation directory beside this conversation. An explicitly selected file or project overrides that directory; missing context opens the chooser.',
             inputSchema: { projectRoot, pagePath },
             annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
             _meta: {
                 ui: { resourceUri: RESOURCE_URI },
                 'openai/ui': { entrypoints: [{ type: entrypoint }] }
             }
-        }, async input => {
+        }, async (input, extra) => {
             try {
-                const requested = input.projectRoot || await currentProject();
+                let requested = input.projectRoot || await currentProject(extra._meta, extra.signal);
+                if (requested && !path.isAbsolute(requested)) {
+                    const base = await currentProject(extra._meta, extra.signal);
+                    if (!base) throw new Error('Choose an absolute local file or folder, or open from a conversation with a local directory.');
+                    requested = path.resolve(base, requested);
+                }
                 const target = requested ? await resolveReaderTarget(path.resolve(requested)) : undefined;
                 const root = target?.rootPath;
                 const reader = { launcher: !root,

@@ -1,6 +1,7 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { WorkspaceSnapshot, WorkspaceChange } from './workspace';
+import { readingDirectoryFilter } from './reading-ignore';
 const nodeFs = require('node:fs');
 const MAX_DOCUMENT_BYTES = 8 * 1024 * 1024;
 
@@ -62,9 +63,12 @@ export class PlainReaderSource {
         return this.current();
     }
     async directory(relative = ''): Promise<{ directory: string; entries: Array<{ path: string; name: string; directory: boolean }> }> {
+        if (relative.split('/').some(part => part.startsWith('.') || ['node_modules', 'out', 'dist'].includes(part))) throw new Error('This folder is hidden in reading mode.');
         const folder = await this.safePath(relative, true), entries = await fs.readdir(folder, { withFileTypes: true });
+        relative = path.relative(this.rootPath, folder).split(path.sep).join('/');
+        const included = await readingDirectoryFilter(this.rootPath, relative);
         const visible = entries.filter(item => !item.name.startsWith('.') && item.name !== 'node_modules' && item.name !== 'out' && item.name !== 'dist'
-            && (item.isDirectory() || item.isFile() && item.name.toLowerCase().endsWith('.md')));
+            && (item.isDirectory() || item.isFile() && item.name.toLowerCase().endsWith('.md')) && included(item.name, item.isDirectory()));
         if (visible.length > 500) throw new Error('This folder has more than 500 reading entries. Choose a smaller folder.');
         return { directory: relative, entries: visible.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name)).map(item => ({
             path: [relative, item.name].filter(Boolean).join('/'), name: item.name, directory: item.isDirectory() })) };

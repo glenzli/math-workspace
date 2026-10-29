@@ -1130,7 +1130,8 @@ class ReaderApplication {
         if (projectChanged || this.state?.requestToken !== state.requestToken) this.uncommitted?.bind();
         const formulaContextChanged = projectChanged || this.state?.requestToken !== state.requestToken || this.state?.language !== state.language;
         if (this.toolbarPanel?.isActive('chapters')) this.toolbarPanel.close(this.titleNavigationHasFocus());
-        if (projectChanged) { this.toolbarMenu?.close(); this.plainNavigation?.reset(); }
+        if (projectChanged) this.toolbarMenu?.close();
+        if (projectChanged || this.state?.mode !== state.mode) this.plainNavigation?.reset();
         if (formulaContextChanged) this.formulaLayout?.dispose();
         this.state = state;
         if (this.readingOnly) this.uncommitted?.setEnabled(false);
