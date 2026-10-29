@@ -18,6 +18,7 @@ export async function testReaderApps() {
     await testReaderAppBridge();
     await testReaderViewRecovery();
     await testReaderReferences();
+    await testReaderLaunchSeedOrdering();
     await testReaderLaunchState();
     await testFigurePolicy();
     const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'math-workspace-app-'));
@@ -489,6 +490,67 @@ async function testReaderReferences() {
         textNode(' apply.')
     ] };
     assert.equal(exports.selectedReaderMarkdown({ cloneContents: () => fragment }, [{ id: 'formula-1', source: '$T \\circ S$' }], markdown), markdown, 'A rendered selection must restore source LaTeX, emphasis, and formal references.');
+}
+
+export async function testReaderLaunchSeedOrdering() {
+    const source = await fs.readFile(path.join(repoRoot, 'src/reader/web/reader-host.ts'), 'utf8');
+    const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+    const selected = { launcher: false, projectRoot: '/selected manuscript', pagePath: 'exercises/README.md' };
+    const result = { structuredContent: { ready: true }, _meta: { reader: selected } };
+    for (const scenario of [
+        { name: 'ready output before delayed result', globals: { toolOutput: { ready: true } }, delivery: 'notification' },
+        { name: 'empty notification before selected file', globals: {}, delivery: 'notification' },
+        { name: 'canonical metadata', globals: { toolOutput: { ready: true }, toolResponseMetadata: result._meta } },
+        { name: 'MCP result envelope', globals: { toolOutput: { ready: true }, toolResponseMetadata: { mcp_tool_result: result } } },
+        { name: 'call result envelope', globals: { toolOutput: { ready: true }, toolResponseMetadata: { call_tool_result: result } } },
+        { name: 'legacy reader output', globals: { toolOutput: { reader: selected } } },
+        { name: 'delayed globals', globals: { toolOutput: { ready: true } }, delivery: 'globals' },
+        { name: 'selected file error', globals: { toolOutput: { ready: true } }, delivery: 'error' }
+    ]) {
+        const callbacks = new Map(), sent = [], timers = new Set(), exports = {};
+        const parent = { postMessage: message => sent.push(message) };
+        const window = { openai: { widgetState: { projectRoot: '/incorrect-plugin-default', pagePath: 'scripts/README.md' }, ...scenario.globals } };
+        vm.runInNewContext(compiled, { exports, window, parent, crypto, URLSearchParams,
+            document: { documentElement: { hasAttribute: () => true, classList: { add() {} } } },
+            setTimeout: (callback, delay) => { const timer = setTimeout(callback, delay); timers.add(timer); return timer; },
+            clearTimeout: timer => { clearTimeout(timer); timers.delete(timer); },
+            addEventListener: (name, callback) => callbacks.set(name, callback) });
+        const receive = data => callbacks.get('message')({ data, source: parent, origin: 'https://codex.example' });
+        const flush = () => new Promise(resolve => setImmediate(resolve));
+        const initializing = exports.initializeReaderHost(); initializing.catch(() => {});
+        try {
+            const initialize = sent.find(message => message.method === 'ui/initialize');
+            receive({ jsonrpc: '2.0', id: initialize.id, result: { hostCapabilities: {} } });
+            await flush();
+            if (scenario.delivery) {
+                assert.equal(sent.filter(message => message.params?.name === 'reader_view').length, 0,
+                    scenario.name + ': no view may bind the process directory before the selected file arrives.');
+                if (scenario.delivery === 'globals') callbacks.get('openai:set_globals')({ detail: { globals: { toolResponseMetadata: result._meta } } });
+                else if (scenario.delivery === 'error') receive({ jsonrpc: '2.0', method: 'ui/notifications/tool-result',
+                    params: { isError: true, content: [{ type: 'text', text: 'The selected file is unavailable.' }] } });
+                else {
+                    receive({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { structuredContent: { ready: true } } });
+                    await flush();
+                    assert.equal(sent.some(message => message.params?.name === 'reader_view'), false);
+                    receive({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: result });
+                }
+                await flush();
+            }
+            if (scenario.delivery === 'error') {
+                await assert.rejects(initializing, /selected file is unavailable/);
+                assert.equal(sent.some(message => message.params?.name === 'reader_view'), false);
+                continue;
+            }
+            const open = sent.find(message => message.params?.name === 'reader_view');
+            assert.ok(open, scenario.name);
+            assert.equal(open.params.arguments.projectRoot, selected.projectRoot, scenario.name);
+            assert.equal(open.params.arguments.pagePath, selected.pagePath, scenario.name);
+            receive({ jsonrpc: '2.0', id: open.id, result: { structuredContent: { ready: true } } });
+            await initializing;
+            assert.equal(exports.readerSearch(), '?path=exercises%2FREADME.md');
+            assert.equal(sent.some(message => message.method === 'ui/message' || message.method === 'ui/open-link'), false);
+        } finally { for (const timer of timers) clearTimeout(timer); }
+    }
 }
 
 async function testReaderLaunchState() {

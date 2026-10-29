@@ -1,7 +1,7 @@
 type ReaderState = { projectRoot?: string; pagePath?: string; scrollTop?: number; uiPreferences?: string };
 import type { ReaderReferenceContent } from './reader-references';
 type HostWindow = Window & { openai?: {
-    widgetState?: ReaderState; toolOutput?: { reader?: ReaderState & { launcher?: boolean } };
+    widgetState?: ReaderState; toolOutput?: unknown; toolResponseMetadata?: unknown;
     setWidgetState?: (state: ReaderState) => void; requestDisplayMode?: (request: { mode: string }) => Promise<unknown>;
     openExternal?: (request: { href: string }) => Promise<unknown>;
     displayMode?: 'inline' | 'fullscreen' | 'pip';
@@ -21,6 +21,7 @@ let restoredPage = false;
 let referenceDraftAvailable = false;
 let saved: ReaderState = host?.openai?.widgetState || {};
 let initial: ReaderState & { launcher?: boolean } | undefined;
+let initialError: Error | undefined;
 let receiveSeed: (() => void) | undefined;
 const viewKey = embedded ? crypto.randomUUID().replaceAll('-', '') : '';
 
@@ -59,8 +60,46 @@ export function readerHostPreferenceStorage(): Pick<Storage, 'getItem' | 'setIte
 if (embedded) {
     patchHostContext(legacyHostContext, host?.openai);
     addEventListener('openai:set_globals', (event: Event) => {
-        if (!stopped) patchHostContext(legacyHostContext, (event as CustomEvent)?.detail?.globals);
+        if (!stopped) {
+            const globals = (event as CustomEvent)?.detail?.globals;
+            patchHostContext(legacyHostContext, globals);
+            acceptLegacyLaunch(globals);
+        }
     });
+}
+
+function objectValue(value: unknown): Record<string, unknown> | undefined {
+    return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function launchState(value: unknown): typeof initial {
+    const state = objectValue(value);
+    if (!state || state.projectRoot !== undefined && (typeof state.projectRoot !== 'string' || !state.projectRoot.trim())
+        || state.pagePath !== undefined && (typeof state.pagePath !== 'string' || !state.pagePath.trim())
+        || !state.projectRoot && state.launcher !== true) return;
+    return { ...(typeof state.projectRoot === 'string' ? { projectRoot: state.projectRoot } : {}),
+        ...(typeof state.pagePath === 'string' ? { pagePath: state.pagePath } : {}), launcher: state.launcher === true };
+}
+
+function acceptLaunchResult(value: unknown): void {
+    if (initial || initialError) return;
+    const result = objectValue(value);
+    if (!result) return;
+    if (result.isError === true || result.status === 'error') {
+        const text = Array.isArray(result.content) ? result.content.map(objectValue).find(item => item?.type === 'text')?.text : undefined;
+        initialError = new Error(typeof text === 'string' ? text : 'The selected document could not be opened.');
+    } else {
+        initial = [objectValue(result._meta)?.reader, objectValue(result.structuredContent)?.reader, result.reader]
+            .map(launchState).find(state => state !== undefined);
+        // A ready-only output does not identify the file and must not bind the process directory.
+        if (!initial) return;
+    }
+    receiveSeed?.();
+}
+
+function acceptLegacyLaunch(value: unknown): void {
+    const globals = objectValue(value), metadata = objectValue(globals?.toolResponseMetadata);
+    for (const result of [metadata?.mcp_tool_result, metadata?.call_tool_result, metadata, globals?.toolOutput]) acceptLaunchResult(result);
 }
 
 export function isReaderApp(): boolean { return embedded; }
@@ -97,8 +136,7 @@ if (embedded) addEventListener('message', event => {
         // Context notifications follow initialization, which pins the parent's origin.
         if (!stopped && parentOrigin !== '*') patchHostContext(standardHostContext, message.params);
     } else if (message.method === 'ui/notifications/tool-result') {
-        initial = message.params?._meta?.reader || message.params?.structuredContent?.reader || {};
-        receiveSeed?.();
+        if (!stopped) acceptLaunchResult(message.params);
     } else if (message.id !== undefined && pending.has(message.id)) {
         const work = pending.get(message.id)!; pending.delete(message.id); clearTimeout(work.timer);
         if (parentOrigin === '*') parentOrigin = event.origin;
@@ -113,11 +151,13 @@ export async function initializeReaderHost(): Promise<void> {
     referenceDraftAvailable = Boolean(initialized.hostCapabilities?.message
         && initialized.hostCapabilities?.experimental?.['openai/message']?.draft);
     send({ method: 'ui/notifications/initialized' });
-    if (!initial && host?.openai?.toolOutput) initial = host?.openai.toolOutput.reader || {};
-    if (!initial) await new Promise<void>((resolve, reject) => {
+    if (!initial) acceptLegacyLaunch(host?.openai);
+    if (!initial && !initialError) await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(() => { receiveSeed = undefined; reject(new Error('Math Workspace launch context did not arrive.')); }, 25000);
         receiveSeed = () => { clearTimeout(timer); receiveSeed = undefined; resolve(); };
     });
+    if (initialError) throw initialError;
+    if (!initial) throw new Error('Math Workspace launch context did not arrive.');
     const resume = initial.projectRoot && saved.projectRoot === initial.projectRoot ? saved : {};
     const state = { ...resume, ...initial };
     restoredPage = !initial.pagePath && Boolean(resume.pagePath);
