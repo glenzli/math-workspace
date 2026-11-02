@@ -23,7 +23,7 @@ export async function testReaderApps() {
     await testReaderLaunchSeedOrdering();
     await testReaderLaunchState();
     await testFigurePolicy();
-    const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'math-workspace-app-'));
+    const temporary = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'math-workspace-app-')));
     const cli = path.join(repoRoot, 'out/cli/math-workspace.js');
     const roots = [path.join(temporary, 'first'), path.join(temporary, 'second')];
     for (const [index, root] of roots.entries()) {
@@ -142,7 +142,7 @@ export async function testReaderApps() {
             _meta: { 'openai/resource': { path: selected } } });
         assert.equal(fileSeed.isError, undefined, JSON.stringify(fileSeed));
         assert.deepEqual(fileSeed._meta.reader, { launcher: false, projectRoot: await fs.realpath(ordinary), pagePath: path.basename(selected) });
-        const selectedKey = '9'.repeat(32);
+        let selectedKey = '9'.repeat(32);
         await open(selectedKey, fileSeed._meta.reader);
         const selectedState = await json(selectedKey, '/api/state');
         assert.equal(selectedState.mode, 'reading');
@@ -158,6 +158,7 @@ export async function testReaderApps() {
             _meta: { 'openai/resource': { path: projectFile } } });
         assert.deepEqual(projectFileSeed._meta.reader, { launcher: false, projectRoot: await fs.realpath(ordinary), pagePath: 'docs/README.md' },
             'Native file opens retain the selected page while exposing its Git project.');
+        selectedKey = '8'.repeat(32); // A new panel gets a new identity after the previous panel closes.
         await open(selectedKey, projectFileSeed._meta.reader);
         const projectFileState = await json(selectedKey, '/api/state');
         assert.equal(projectFileState.mode, 'reading');
@@ -204,8 +205,10 @@ export async function testReaderApps() {
         }
         await open('e'.repeat(32), { projectRoot: temporary });
         assert.equal((await json('e'.repeat(32), '/api/state')).mode, 'reading');
+        const containsFileUpdate = value => value.events.some(event => event.type === 'workspace-update' && JSON.parse(event.data).changedPaths.includes('book1/01-foundations.md'));
         await open(first, { projectRoot: roots[1] });
-        assert.equal((await json(first, '/api/state')).rootName, 'first');
+        assert.equal((await json(first, '/api/state')).rootName, 'second', 'An explicit reopen retargets an existing panel.');
+        assert.match((await json(first, '/api/page?path=book1%2F01-foundations.md')).content, /Project 1/);
         const updates = async cursor => {
             const result = await client.callTool({ name: 'reader_updates', arguments: { viewKey: first, cursor, waitMs: 5000 } });
             assert.equal(result.isError, undefined, JSON.stringify(result)); return result.structuredContent;
@@ -213,9 +216,11 @@ export async function testReaderApps() {
         const initial = await updates(0);
         assert.equal(initial.events[0].type, 'workspace-update');
         assert.equal(JSON.parse(initial.events[0].data).initial, true);
-        await fs.appendFile(path.join(roots[0], 'book1/01-foundations.md'), '\nA live update.\n');
-        const update = await updates(initial.cursor);
-        assert.ok(update.events.some(event => event.type === 'workspace-update' && JSON.parse(event.data).changedPaths.includes('book1/01-foundations.md')));
+        await fs.appendFile(path.join(roots[1], 'book1/01-foundations.md'), '\nA live update.\n');
+        let update = await updates(initial.cursor);
+        const deadline = Date.now() + 6000;
+        while (!containsFileUpdate(update) && Date.now() < deadline) update = await updates(update.cursor);
+        assert.ok(containsFileUpdate(update), 'Live source updates follow the reopened root; deferred metadata notifications may arrive first. ' + JSON.stringify({ update, stderr }));
         const waiting = client.callTool({ name: 'reader_updates', arguments: { viewKey: first, cursor: update.cursor, waitMs: 5000 } });
         await client.callTool({ name: 'close_reader_view', arguments: { viewKey: first } });
         const released = await waiting;
@@ -326,7 +331,7 @@ async function testReaderAppBridge() {
     assert.ok(sent.some(message => message.id === 99 && message.result));
 }
 
-async function readerRecoveryFixture(seed = { projectRoot: '/original-project' }) {
+export async function readerRecoveryFixture(seed = { projectRoot: '/original-project' }, openRequest) {
     const callbacks = new Map(), sent = [], timers = new Set(), exports = {}, warnings = [];
     const parent = { postMessage: message => sent.push(message) };
     const persisted = [];
@@ -351,7 +356,7 @@ async function readerRecoveryFixture(seed = { projectRoot: '/original-project' }
     const calls = name => sent.filter(message => message.params?.name === name);
     const flush = () => new Promise(resolve => setImmediate(resolve));
     const initializing = exports.initializeReaderHost();
-    receive({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { _meta: { reader: seed } } });
+    receive({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { _meta: { reader: seed, ...(openRequest ? { readerOpenRequest: openRequest } : {}) } } });
     reply(sent[0], { hostCapabilities: { message: {}, experimental: { 'openai/message': { draft: {} } } } });
     await flush();
     const key = calls('reader_view')[0].params.arguments.viewKey;
@@ -359,6 +364,7 @@ async function readerRecoveryFixture(seed = { projectRoot: '/original-project' }
     await initializing;
     const events = exports.readerHostEvents();
     return { exports, events, sent, persisted, warnings, receive, reply, json, missing, calls, flush, key,
+        globals: value => callbacks.get('openai:set_globals')?.({ detail: { globals: value } }),
         async recover() {
             reply(calls('reader_view').at(-1), { structuredContent: { ready: true } });
             await flush();

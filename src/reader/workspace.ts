@@ -2,7 +2,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { mergeConfig, scanFormalDocuments, shouldExcludeScanPath, sortManuscriptPages, toPosix } from '@math-workspace/core';
 import { isLeanSourcePath, scanLeanWorkspace } from '../lean/lean-index';
-import type { ReadInputs } from './input-cache';
+import { ReadInputs } from './input-cache';
 import {
     collectionMayContainPath,
     documentCollectionForPath,
@@ -109,14 +109,14 @@ async function readIndex(rootPath: string, name: 'definitions' | 'symbols'): Pro
 }
 
 /** Produce the Reader/MCP scan without generating or modifying source documents. */
-export async function loadWorkspaceSnapshot(rootPath: string, revision = 1, options: { deferLean?: boolean; inputs?: ReadInputs } = {}): Promise<WorkspaceSnapshot> {
+export async function loadWorkspaceSnapshot(rootPath: string, revision = 1, options: { deferLean?: boolean; inputs?: ReadInputs; trackDocumentState?: boolean } = {}): Promise<WorkspaceSnapshot> {
     const resolvedRoot = path.resolve(rootPath);
     const inputs = options.inputs;
     await inputs?.track(path.join(resolvedRoot, '.math-workspace/config.json'));
     const config = await readConfig(resolvedRoot);
     await Promise.all(['definitions.json', 'symbols.json', 'lean-contracts.json', 'lean-build.json', 'lean-dependency-graph.json']
         .map(file => inputs?.track(path.join(resolvedRoot, '.math-workspace', file))));
-    await inputs?.track(path.join(resolvedRoot, documentStateRelativePath(config)));
+    if (options.trackDocumentState !== false) await inputs?.track(path.join(resolvedRoot, documentStateRelativePath(config)));
     const [formalFiles, draftFiles] = await Promise.all([
         collectMarkdownFiles(resolvedRoot, config, resolvedRoot, [], undefined, inputs),
         collectDraftMarkdownFiles(resolvedRoot, config, resolvedRoot, [], undefined, inputs)
@@ -178,6 +178,8 @@ export class ReaderWorkspace {
     private watcher: any;
     private refreshTimer: any;
     private metadataTimer: any;
+    private sourceCheckTimer: any;
+    private sourceInputs?: ReadInputs;
     private refreshing = false;
     private closed = false;
     private refreshQueued = false;
@@ -216,12 +218,32 @@ export class ReaderWorkspace {
         this.watcher.on?.('error', (error: Error) => {
             console.warn(`[math-workspace] Math Workspace watcher error: ${error.message}`);
         });
+        this.scheduleSourceCheck();
+    }
+
+    /** Native watchers can miss writes while their backend starts or another handle is
+     * rescheduled. Compare the identities captured before the read, without reparsing
+     * unchanged source or depending on a warm-up write/delay. */
+    private scheduleSourceCheck(): void {
+        if (this.closed) return;
+        this.sourceCheckTimer = setTimeout(async () => {
+            this.sourceCheckTimer = undefined;
+            const inputs = this.sourceInputs;
+            try {
+                if (inputs && !await inputs.current() && !this.closed && inputs === this.sourceInputs) await this.refresh();
+            } catch (error: any) {
+                if (!this.closed) console.error(`[math-workspace] Source reconciliation failed: ${error.message || error}`);
+            } finally { this.scheduleSourceCheck(); }
+        }, 1000);
+        this.sourceCheckTimer.unref?.();
     }
 
     async close(): Promise<void> {
         this.closed = true;
         if (this.refreshTimer) clearTimeout(this.refreshTimer);
         if (this.metadataTimer) clearTimeout(this.metadataTimer);
+        if (this.sourceCheckTimer) clearTimeout(this.sourceCheckTimer);
+        this.sourceCheckTimer = undefined;
         this.refreshTimer = undefined;
         this.metadataTimer = undefined; this.pendingMetadataPaths.clear();
         this.watcher?.close?.();
@@ -385,10 +407,20 @@ export class ReaderWorkspace {
                 this.refreshQueued = false;
                 const changedPaths = Array.from(this.pendingChangedPaths).sort();
                 this.pendingChangedPaths.clear();
-                const refreshed = await loadWorkspaceSnapshot(this.rootPath, (this.snapshot?.revision || 0) + 1, this.options);
+                const inputs = new ReadInputs();
+                const refreshed = await loadWorkspaceSnapshot(this.rootPath, (this.snapshot?.revision || 0) + 1,
+                    { ...this.options, inputs, trackDocumentState: false });
+                if (this.closed) return;
+                // A reconciliation has no native path hint. Derive exact changed pages
+                // so the active article reloads for edits, additions and deletions.
+                if (this.snapshot) for (const file of new Set([...this.snapshot.documents.keys(), ...refreshed.documents.keys()])) {
+                    if (this.snapshot.documents.get(file) !== refreshed.documents.get(file) && !changedPaths.includes(file)) changedPaths.push(file);
+                }
+                changedPaths.sort();
                 // A metadata-only notification may have advanced the revision during this scan.
                 refreshed.revision = (this.snapshot?.revision || 0) + 1;
                 this.snapshot = refreshed;
+                this.sourceInputs = inputs;
                 this.listeners.forEach(listener => listener({ snapshot: this.snapshot as WorkspaceSnapshot, changedPaths }));
             } while (this.refreshQueued);
         } finally {

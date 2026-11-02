@@ -1,7 +1,7 @@
 import { readerRoute } from './reader-route';
 import { isReaderApp } from './reader-host';
 import { emptyReaderImage } from './reader-assets';
-import { FORMAL_TYPE_PATTERN, stripSolutionAssociation } from '../../../packages/core/src/formal-kinds';
+import { FORMAL_TYPE_PATTERN, stripSolutionAssociation, stripExampleEndMarkers } from '../../../packages/core/src/formal-kinds';
 import { MarkdownFence } from '../../../packages/core/src/markdown-fence';
 import { isPageLabelType } from '../../../packages/core/src/page-structure';
 import { installExerciseRules } from './reader-exercises';
@@ -609,6 +609,7 @@ function installWorkspaceLinkRule(markdown: MarkdownIt, resolvePath = resolveRea
 /** Plain documents share math and local resources without formal syntax or exercise rewriting. */
 export function createReadingRenderer(): MarkdownIt {
     const markdown = new MarkdownIt({ html: false, linkify: false, typographer: false });
+    installSourceBoundaryRule(markdown);
     installMathRules(markdown);
     installWorkspaceLinkRule(markdown, resolveReadingPath);
     installWorkspaceAssetRule(markdown, resolveReadingPath);
@@ -637,6 +638,7 @@ export function renderReadingDocument(markdown: MarkdownIt, source: string, opti
 
 export function createFormalRenderer(): MarkdownIt {
     const markdown = new MarkdownIt({ html: false, linkify: false, typographer: false });
+    installSourceBoundaryRule(markdown);
     installMathRules(markdown);
     installFormalRules(markdown);
     installExerciseRules(markdown);
@@ -645,6 +647,12 @@ export function createFormalRenderer(): MarkdownIt {
     installInteractiveFigureRule(markdown, resolveReaderPath);
     installFigureCaptionRule(markdown);
     return markdown;
+}
+
+function installSourceBoundaryRule(markdown: MarkdownIt): void {
+    markdown.core.ruler.before('block', 'example_end_markers', state => {
+        if (!state.inlineMode) state.src = stripExampleEndMarkers(state.src);
+    });
 }
 
 function renderEnvironment(options: FormalRenderOptions, markersByLine: Record<number, string>, formulas?: ReaderFormula[]): Record<string, unknown> {

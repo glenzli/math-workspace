@@ -2,7 +2,7 @@ import * as path from 'node:path';
 export * from './project-metadata';
 import { MarkdownFence, maskFencedMarkdown } from './markdown-fence';
 export { MarkdownFence } from './markdown-fence';
-import { FORMAL_KIND_POLICIES, DEFAULT_LEAN_COVERAGE_TYPES, FORMAL_TYPES, THEOREM_COUNTER_TYPES, DEPENDENCY_NODE_TYPES, RECALL_TYPES, SECTION_TYPES, HASH_ID_RE, TMP_ID_RE, FORMAL_TYPE_PATTERN, normalizeFormalKind, formalDictionary, isPedagogicalKind, isMainlineKind } from './formal-kinds';
+import { FORMAL_KIND_POLICIES, DEFAULT_LEAN_COVERAGE_TYPES, FORMAL_TYPES, THEOREM_COUNTER_TYPES, DEPENDENCY_NODE_TYPES, RECALL_TYPES, SECTION_TYPES, HASH_ID_RE, TMP_ID_RE, FORMAL_TYPE_PATTERN, normalizeFormalKind, formalDictionary, isPedagogicalKind, isMainlineKind, exampleEndMarkerKind } from './formal-kinds';
 import { collectExerciseContent, connectExerciseSolutions, solutionTarget, type ExerciseSupportRange } from './exercise-structure';
 export * from './formal-kinds';
 export { associatedProofContent, exerciseSupportKind } from './exercise-structure';
@@ -1623,19 +1623,26 @@ function trimTrailingBlankLines(lines: string[]): string[] {
     return trimmed;
 }
 
-function collectRecallMarkerContent(lines: string[], startLine: number, marker: FormalMarker): { contentLines: string[]; endLine: number } {
+function collectRecallMarkerContent(lines: string[], startLine: number, marker: FormalMarker): { contentLines: string[]; endLine: number; explicitEndLine?: number } {
     const contentLines = [markerLineContent(lines[startLine], marker)];
     let endLine = startLine;
     if (FORMAL_KIND_POLICIES[marker.type]?.counter === 'example') {
         const codeFence = new MarkdownFence();
+        let explicitEndLine: number | undefined;
         for (let i = startLine + 1; i < lines.length; i++) {
             const line = lines[i];
-            if (!codeFence.consume(line) && (isMarkerBoundaryLine(line)
-                || /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(line))) break;
+            if (!codeFence.consume(line)) {
+                if (exampleEndMarkerKind(line) === marker.type) {
+                    explicitEndLine = i;
+                    break;
+                }
+                if (isMarkerBoundaryLine(line)
+                    || /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(line)) break;
+            }
             contentLines.push(line);
         }
         const trimmed = trimTrailingBlankLines(contentLines);
-        return { contentLines: trimmed, endLine: startLine + trimmed.length - 1 };
+        return { contentLines: trimmed, endLine: startLine + trimmed.length - 1, explicitEndLine };
     }
     let proofLine = -1;
 
@@ -1704,7 +1711,7 @@ function collectDefinitionContent(lines: string[], startLine: number, marker?: F
     return { contentLines: trimTrailingBlankLines(contentLines), endLine };
 }
 
-function collectMarkerContent(lines: string[], startLine: number, marker: FormalMarker): { contentLines: string[]; endLine: number } {
+function collectMarkerContent(lines: string[], startLine: number, marker: FormalMarker): { contentLines: string[]; endLine: number; explicitEndLine?: number } {
     if (RECALL_TYPES.has(marker.type)) {
         return collectRecallMarkerContent(lines, startLine, marker);
     }
@@ -2044,7 +2051,7 @@ export function scanFormalDocuments(documents: FormalDocument[], configInput: an
                 const markerNumber = counter ? (counters[counter] = (counters[counter] || 0) + 1) : undefined;
                 const exerciseContent = isPedagogicalKind(marker.type)
                     ? collectExerciseContent(lines, lineIndex, marker, parseFormalMarkerLine) : undefined;
-                const content = exerciseContent || collectMarkerContent(lines, lineIndex, marker);
+                const content: ReturnType<typeof collectMarkerContent> = exerciseContent || collectMarkerContent(lines, lineIndex, marker);
                 const label = makeLabelData(marker, unitFile, lineIndex, content.contentLines, markerNumber, content.endLine);
                 if (exerciseContent) {
                     label.bodyEndLine = exerciseContent.bodyEndLine;
@@ -2053,7 +2060,8 @@ export function scanFormalDocuments(documents: FormalDocument[], configInput: an
                     label.solutionOf = marker.solutionOf;
                     if (marker.type === 'solution') label.proofContent = lines.slice(lineIndex, exerciseContent.bodyEndLine + 1).join('\n');
                     else label.proofContent = exerciseContent.support.filter(range => range.kind === 'solution').map(range => lines.slice(range.startLine, range.endLine + 1).join('\n')).join('\n');
-                } else {
+                } else if (content.explicitEndLine === undefined) {
+                    // An explicit ending also excludes later proofs; preserve unmarked legacy behavior.
                     const proof = findProofRange(lines, lineIndex + 1, content.endLine + 1);
                     if (proof.proofStartLine !== undefined && proof.proofEndLine !== undefined) {
                         label.proofContent = lines.slice(proof.proofStartLine - 1, proof.proofEndLine).join('\n');
@@ -3465,7 +3473,7 @@ export function renderAgentGuide(state: any): string {
         '- Definitions and project knowledge: lookup is a tool-first, AI-exception workflow. The tool scans standard `定义（Term）：...` / `Definition (Term): ...` definitions and dedicated concept/glossary pages named by filename or main title; `.math-workspace/project-analysis.md` records detected concept, notation, and summary roles, including combined pages. Prefer the book’s final appendix for concept and notation summaries; reuse existing dedicated pages and follow the book’s appendix order without reserving fixed letters. This placement guidance does not change lookup priority. Do not refresh `.math-workspace/definitions.json` after ordinary edits. Use it only for nonstandard phrases, aliases/bilingual lookup, stable multi-paragraph previews, or a boundary the deterministic extractor cannot represent; include Markdown `content` for those entries. Codex MCP queries return narrow source locators and previews, including all detected roles for a source. Full rendered lookup previews are only guaranteed for definitions in the currently previewed file; cross-file search is primarily for locating and jumping.',
         '- Exercises use `习题 #tmp-e（Title）：...` / `Exercise #tmp-e (Title): ...`, with an independent chapter counter. Solutions use a separate ID and `解答 #tmp-s（对应 @tmp-e）：...` / `Solution #tmp-s (for @tmp-e): ...`; they may live in an appendix near the end of the same book and retain the original exercise number. Order solutions and concept/notation summaries according to the book’s structure. Separate hint/answer paragraphs from the prompt with a blank line. Prompt recall excludes hints and answers; exports include them. Keep stable IDs and Lean declarations when converting existing results; required mainline claims and proofs stay in the main text.',
         '- Explanatory remarks stay plain: `注（Title）：...` / `Remark (Title): ...`, without hash. Non-mainline fact remarks that need a proof or later citation use `注 #tmp-*（Title）：...`; `> 注 #tmp-*（Title）：...` is also recognized inside standard blockquotes. A hash remark is an unnumbered supplemental dependency node and supports recall; a plain remark never enters the dependency graph or Reader dependency markers.',
-        '- Independent examples and counterexamples may use `例 #tmp-*` / `Example #tmp-*` and `反例 #tmp-*` / `Counterexample #tmp-*` even without later citations. They share a separate chapter/appendix example counter and never consume theorem numbers. Incidental in-text examples stay plain. Their recall includes all paragraphs, calculations and proof text up to the next formal object, Markdown heading or thematic break; fenced code stays literal. Separate following ordinary prose with a thematic break when needed.',
+        '- Independent examples and counterexamples may use `例 #tmp-*` / `Example #tmp-*` and `反例 #tmp-*` / `Counterexample #tmp-*` even without later citations. They share a separate chapter/appendix example counter and never consume theorem numbers. Incidental in-text examples stay plain. Their recall includes all paragraphs, calculations and proof text. Before following ordinary prose, put `<!-- /example -->` or `<!-- /counterexample -->` on its own line to end the corresponding type in either language; the marker is hidden in Reader and compiled Markdown/PDF. Prefer blank lines around it. Fenced/indented code and inline literals do not terminate an example; a closing square never does. Without a marker, the next formal object, Markdown heading or thematic break still ends recall. Visible rules are optional typography, not a required technical boundary.',
         '- Symbols: maintain only project-specific `source`, `pattern`, and `meaning` entries in `.math-workspace/symbols.json` when explicit notation semantics change; patterns describe the notation itself with balanced delimiters, not whole equations or open-ended formula fragments. Dedicated notation pages are recognized by filename or main title and supply context only; they do not infer symbol meanings. The navigation symbol table lists symbols matched in the current preview file. Symbols are not inline formula refs and are not searched through the definition search box.',
         '- Appendices use the appendix file prefix, so markers in `appendix-a-*.md` render as `A.1`, `A.2`, etc. `00-introduction.md`, `intro.md`, and `introduction.md` are intro pages, not chapter 0.',
         '- Shared publication metadata belongs in `.math-workspace/config.json.metadata`: work title, structured authors with ORCID/affiliation, website, repository, license and work DOI. Read with `publication metadata`, save with `publication save-metadata <metadata.json> --expected-revision SHA256`, or edit in Reader. Edition profiles store only explicit overrides plus edition version/date/DOI; missing fields inherit, old PDF identity fields are a compatibility fallback. Review and rebuild after metadata changes; frozen PDF, citation and Zenodo values stay bound to that edition.',

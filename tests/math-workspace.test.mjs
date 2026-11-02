@@ -1,4 +1,7 @@
 import { testReaderApps } from './reader-app.test.mjs';
+import { testReaderReopen } from './reader-reopen.test.mjs';
+import { testReaderWatchStartup } from './reader-watch-startup.test.mjs';
+import { testReaderSourceContext } from './reader-source-context.test.mjs';
 import { testReaderProjects } from './reader-projects.test.mjs';
 import { testReaderStartup } from './reader-startup.test.mjs';
 import { testReaderPlainMode } from './reader-plain-mode.test.mjs';
@@ -31,6 +34,7 @@ import { testLeanReadCache } from './lean-read-cache.test.mjs';
 import { testLeanDependencies } from './lean-dependencies.test.mjs';
 import { testLeanAssistance, testReaderLeanAssistance } from './lean-assistance.test.mjs';
 import { testInteractiveFigures } from './interactive-figures.test.mjs';
+import { testExampleBoundaries } from './example-boundaries.test.mjs';
 import assert from 'node:assert/strict';
 import { testExercises } from './exercises.test.mjs';
 import { testMatterPages } from './matter-pages.test.mjs';
@@ -3116,6 +3120,7 @@ const tests = [
     ['warns unbalanced symbol pattern', testWarnsUnbalancedSymbolPattern],
     ['recall boundaries and optional blocks', testRecallBoundariesAndOptionalBlocks],
     ['independent examples, counterexamples and complete recall', testIndependentExamplesAndCounterexamples],
+    ['invisible example endings, contracts, rendering and export', testExampleBoundaries],
     ['strong marker with softbreak', testStrongMarkerWithSoftbreak],
     ['dependency graph', testDependencyGraph],
     ['proof terminators exclude explanatory references', testProofTerminatorsExcludeFollowingExplanatoryReferences],
@@ -3141,6 +3146,9 @@ const tests = [
     ['local Reader server', testReaderServer],
     ['local Reader MCP server', testReaderMcpServer],
     ['Reader sidebar and conversation apps', testReaderApps],
+    ['Reader ordered reopen and reused panels', testReaderReopen],
+    ['Reader cold-start source notification recovery', testReaderWatchStartup],
+    ['Reader repository worktree source identity', testReaderSourceContext],
     ['Reader plugin MCP configuration', testReaderPluginMcpConfig],
     ['simplified CLI flow', testSimplifiedCliFlow],
     ['Reader mark retirement', testReaderMarkRetirement],

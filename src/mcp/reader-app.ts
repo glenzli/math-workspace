@@ -13,6 +13,7 @@ const RESOURCE_URI = 'ui://math-workspace/reader-v2.html';
 /** Register the two host entrypoints and app-only view lifecycle on one Reader resource. */
 export function registerReaderApp(server: McpServer, defaultRoot?: string): ReaderAppGateway {
     const gateway = new ReaderAppGateway(defaultRoot);
+    const openRequest = z.object({ session: z.string().uuid(), sequence: z.number().int().positive() }).optional();
     server.registerResource('math-workspace-reader', RESOURCE_URI, {
         title: 'Math Workspace', mimeType: 'text/html;profile=mcp-app',
         description: 'The local Math Workspace Reader, shared by sidebar and conversation entrypoints.'
@@ -50,6 +51,7 @@ export function registerReaderApp(server: McpServer, defaultRoot?: string): Read
         annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
         _meta: { ui: { resourceUri: RESOURCE_URI }, 'openai/ui': { entrypoints: [{ type: 'file', extensions: ['.md'] }] } }
     }, async (_input, extra) => {
+        const request = gateway.issueOpenRequest();
         try {
             const context = extra._meta?.['openai/resource'];
             const selected = context && typeof context === 'object' && !Array.isArray(context)
@@ -61,9 +63,9 @@ export function registerReaderApp(server: McpServer, defaultRoot?: string): Read
             if (!target.pagePath) throw new Error('The selected Markdown file is unavailable.');
             return { content: [{ type: 'text' as const, text: 'Math Workspace Reader is ready.' }],
                 structuredContent: { ready: true },
-                _meta: { reader: { launcher: false, projectRoot: target.rootPath, pagePath: target.pagePath } } };
+                _meta: { reader: { launcher: false, projectRoot: target.rootPath, pagePath: target.pagePath }, readerOpenRequest: request } };
         } catch (error) {
-            return { isError: true, content: [{ type: 'text' as const, text: error instanceof Error ? error.message : String(error) }] };
+            return { isError: true, _meta: { readerOpenRequest: request }, content: [{ type: 'text' as const, text: error instanceof Error ? error.message : String(error) }] };
         }
     });
     for (const entrypoint of ['global', 'thread'] as const) {
@@ -79,6 +81,7 @@ export function registerReaderApp(server: McpServer, defaultRoot?: string): Read
                 'openai/ui': { entrypoints: [{ type: entrypoint }] }
             }
         }, async (input, extra) => {
+            const request = gateway.issueOpenRequest();
             try {
                 let requested = input.projectRoot || await currentProject(extra._meta, extra.signal);
                 if (requested && !path.isAbsolute(requested)) {
@@ -92,22 +95,24 @@ export function registerReaderApp(server: McpServer, defaultRoot?: string): Read
                     ...(root ? { projectRoot: root } : {}), ...((input.pagePath || target?.pagePath) ? { pagePath: input.pagePath || target?.pagePath } : {}) };
                 return {
                     content: [{ type: 'text' as const, text: 'Math Workspace Reader is ready.' }],
-                    structuredContent: { ready: true }, _meta: { reader }
+                    structuredContent: { ready: true }, _meta: { reader, readerOpenRequest: request }
                 };
             } catch (error) {
-                return { isError: true, content: [{ type: 'text' as const, text: error instanceof Error ? error.message : String(error) }] };
+                return { isError: true, _meta: { readerOpenRequest: request }, content: [{ type: 'text' as const, text: error instanceof Error ? error.message : String(error) }] };
             }
         });
     }
     server.registerTool('reader_view', {
         title: 'Open a Reader view',
         description: 'Create or resume this MCP App instance’s independent local Reader.',
-        inputSchema: { viewKey: z.string().regex(/^[a-f0-9]{32}$/), projectRoot, pagePath, scrollTop: z.number().nonnegative().optional(), launcher: z.boolean().optional() },
+        inputSchema: { viewKey: z.string().regex(/^[a-f0-9]{32}$/), projectRoot, pagePath, scrollTop: z.number().nonnegative().optional(), launcher: z.boolean().optional(),
+            openRequest, resume: z.boolean().optional(), failed: z.boolean().optional() },
         annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
         _meta: { ui: { visibility: ['app'] } }
-    }, async ({ viewKey, projectRoot, pagePath, scrollTop, launcher }) => {
+    }, async ({ viewKey, projectRoot, pagePath, scrollTop, launcher, openRequest, resume, failed }) => {
         try {
-            return { content: [], structuredContent: await gateway.open(viewKey, projectRoot, launcher, pagePath) };
+            return { content: [], structuredContent: await gateway.open(viewKey, projectRoot, launcher, pagePath,
+                openRequest ? { session: openRequest.session!, sequence: openRequest.sequence! } : undefined, resume, failed) };
         } catch (error) {
             return { isError: true, content: [{ type: 'text' as const, text: error instanceof Error ? error.message : String(error) }] };
         }

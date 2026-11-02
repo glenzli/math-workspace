@@ -1,4 +1,6 @@
 /** Shared syntax and policy for formal objects. Kept browser-safe for the Reader. */
+import { MarkdownFence } from './markdown-fence';
+
 export interface FormalKindPolicy {
     aliases: string[];
     zh: string;
@@ -45,6 +47,20 @@ export function formalDictionary(language: 'zh' | 'en'): Record<string, string> 
 }
 export function isPedagogicalKind(kind: string): boolean { return FORMAL_KIND_POLICIES[kind]?.dependency === 'pedagogical'; }
 export function isMainlineKind(kind: string): boolean { return FORMAL_KIND_POLICIES[kind]?.dependency === 'mainline'; }
+
+/** An explicit, standalone source boundary; squares and prose are never terminators. */
+export function exampleEndMarkerKind(line: string): 'example' | 'counterexample' | undefined {
+    return line.match(/^ {0,3}<!--[ \t]*\/(example|counterexample)[ \t]*-->[ \t]*$/)?.[1] as 'example' | 'counterexample' | undefined;
+}
+
+/** Hide source boundaries while preserving source lines and literal fenced/indented code. */
+export function stripExampleEndMarkers(content: string): string {
+    const fence = new MarkdownFence();
+    return content.split(/(\r\n|\r|\n)/).map((line, index) => {
+        if (index % 2 || fence.consume(line)) return line;
+        return exampleEndMarkerKind(line) ? '' : line;
+    }).join('');
+}
 
 /** Remove relationship metadata from a displayed/exported solution declaration. */
 export function stripSolutionAssociation(text: string): string {

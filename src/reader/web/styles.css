@@ -389,6 +389,15 @@ a { color: inherit; }
 .reader-nav-context-menu.is-stage-submenu-open .reader-nav-context-submenu { display: block; }
 
 .reader-main { min-width: 0; overflow: auto; background: var(--reader-page); }
+.reader-chrome { position: sticky; top: 0; z-index: 10; }
+.reader-chrome > .reader-toolbar { position: relative; }
+.reader-source-context { padding: 5px max(20px, 3vw); border-bottom: 1px solid var(--reader-border); background: var(--reader-page); color: var(--reader-muted); font-size: 11px; }
+.reader-source-context[hidden] { display: none; }
+.reader-source-context summary { cursor: pointer; list-style-position: inside; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.reader-source-context summary:focus-visible { outline: 2px solid var(--reader-focus); outline-offset: 3px; }
+.reader-source-context dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 12px; max-height: 35vh; overflow: auto; margin: 12px 0 4px; }
+.reader-source-context dd { margin: 0; color: var(--reader-ink); overflow-wrap: anywhere; user-select: text; }
+@media print { .reader-chrome { display: none; } }
 .reader-toolbar {
     position: sticky;
     top: 0;

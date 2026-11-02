@@ -74,12 +74,22 @@ First calculation step.
 
 Second explanation paragraph.
 
+<!-- /example -->
+
+Ordinary prose continues here without a visible rule.
+
 Counterexample #tmp-counterexample (Missing boundedness): Choose the following objects.
+
+Check the hypotheses that hold and the conclusion that fails.
+
+<!-- /counterexample -->
 ```
 
 Chinese declarations are `例 #tmp-example（标题）：...` and `反例 #tmp-counterexample（标题）：...`. Examples and counterexamples share a separate chapter counter, such as “Example 3.1, Counterexample 3.2, Example 3.3”. They never consume the sequence shared by propositions, lemmas, theorems, and corollaries. Figures, tables, equations, and exercises retain their own chapter counters; appendices use A.1, A.2, and so on.
 
-Example recall includes all paragraphs, formulas, lists, fenced code, and worked arguments or proofs until the next formal object, Markdown heading, or thematic break. Headings and declarations inside fenced code remain literal. Use a Markdown thematic break such as `---` to separate following ordinary prose from the example. Source references still use `@tmp-*` / `@h-...`, rather than handwritten display numbers. A numbered example without incoming references is not an audit finding.
+Example recall includes all paragraphs, formulas, lists, fenced code, and worked arguments or proofs. Before following ordinary prose, put `<!-- /example -->` on its own line to end an example, or `<!-- /counterexample -->` to end a counterexample. Both Chinese and English declarations use these same endings, which only end the corresponding type. The ending is excluded from recall and object ranges, hidden in Reader and compiled Markdown/PDF, and adds no visible separator. Prefer blank lines before and after it.
+
+Without an explicit ending, recall still ends at the next formal object, Markdown heading, or thematic break such as `---`. Visible rules are optional typography, not a required technical boundary. A closing square, including `$\square$`, never ends an example automatically. Endings must occupy an entire line with at most three leading spaces; inline literals and markers inside fenced or indented code have no effect. Source references still use `@tmp-*` / `@h-...`, rather than handwritten display numbers. A numbered example without incoming references is not an audit finding.
 
 ### Exercises and Solutions
 
@@ -420,6 +430,10 @@ codex plugin add math-workspace@personal
 The plugin calls `open` for the current project or a project-relative Markdown page. Reader selections can be added directly to the current conversation input; `lookup_formal_object`, `inspect_dependencies`, `lookup_knowledge`, `inspect_lean_alignment`, `read_symbol_audit`, and `verify` provide focused context on demand. The audit tool only reads results the user has already generated; it never starts model work. Without a current local context, the entrypoint shows the local chooser. MCP uses local standard input/output; its Reader binds only to `127.0.0.1`. Queries do not modify manuscript or Lean source. `read_lean_review_context` reads one object's current comparison material, while `submit_lean_review_candidates` saves only explicitly requested assistance candidates, never human verdicts. Reader saves independently check the current revisions.
 
 When the host supplies one current local project, the sidebar and conversation entrypoints open it directly: a valid configuration enables workspace tools, while an unconfigured folder uses reading mode. Without clear local context, they show the project chooser and recent projects. Each panel keeps its own project, page, and scroll position. Closing one panel stops only its Reader instance; another panel is unaffected. Both load the Reader directly in the plugin resource and access each view’s local API through MCP, retaining its source access and mutation checks. Local HTTP frames are not required.
+
+The Reader's Source disclosure shows the selected repository checkout, worktree kind, and branch, or a short commit for detached HEAD. Non-Git folders and unavailable Git information have distinct labels. Expand it to inspect the full opened folder, checkout root, and commit. Source information follows the selected root through read-only queries; it does not switch branches, read remotes or history, or represent a manuscript edition. A Git query failure never prevents reading.
+
+Each explicit file or project open applies its target even when the host reuses an existing panel. An explicit page in the same root also navigates and clears the old scroll position. Same-root opens without a page and ordinary missing-view recovery preserve reading position. Duplicate deliveries are idempotent, late requests cannot replace a newer selection, and a failed new target retains the previous Reader with a visible error. New entrypoints without explicit arguments still respect the current conversation directory or unambiguous host context. Recent projects remain a chooser list, not a cross-conversation default or an automatic preference for the main worktree.
 
 Content enters the conversation input only when the user clicks the quote button in a selection popover. Hosts without UI entrypoint support can still use `open` to launch the local Reader. After updating the plugin, start a new conversation to load its new tool metadata.
 
@@ -1241,12 +1255,22 @@ local engine is installed.
 
 第二步说明计算结果。
 
+<!-- /example -->
+
+这里继续普通正文，无需画横线。
+
 反例 #tmp-counterexample（缺少有界性）：取如下对象。
+
+验证满足的前提和失败的结论。
+
+<!-- /counterexample -->
 ```
 
 英文写作 `Example #tmp-example (Title): ...` 和 `Counterexample #tmp-counterexample (Title): ...`。例与反例共用独立的章内连续序列，例如“例 3.1、反例 3.2、例 3.3”；不占用命题、引理、定理、推论共享的编号。图、表、公式和习题仍各自独立按章编号；附录对应使用 A.1、A.2。
 
-例与反例的引用预览保留多段文字、公式、列表、代码块及其中的推导或证明，到下一个正式对象、Markdown 标题或分隔线结束。代码块中的标题和声明只是示例，不结束当前例子。需要在例后接普通正文时，用 `---` 等 Markdown 分隔线明确结束例子。源码引用仍使用 `@tmp-*` / `@h-...`，不手写显示编号。未被引用的编号例子不构成审计问题。
+例与反例的引用预览保留多段文字、公式、列表、代码块及其中的推导或证明。需要在例后接普通正文时，独占一行写 `<!-- /example -->` 结束例，或 `<!-- /counterexample -->` 结束反例；中英文声明使用同样的结束标记，只结束对应类型。标记不进入召回内容或对象范围，在 Reader 和编译 Markdown/PDF 中不显示，也不增加可见分隔样式。建议标记前后留空行。
+
+未写结束标记时，仍到下一个正式对象、Markdown 标题或 `---` 等 Markdown 分隔线结束；可见横线是可选排版，不是技术边界的必选写法。结尾方框（包括 `$\square$`）不自动结束例子。标记必须独占一行，最多缩进三个空格；行内、代码围栏和缩进代码中的字面标记不生效。源码引用仍使用 `@tmp-*` / `@h-...`，不手写显示编号。未被引用的编号例子不构成审计问题。
 
 ## 习题与解答
 
@@ -1592,6 +1616,10 @@ codex plugin add math-workspace@personal
 发布版本同样可以从安装包根目录添加 marketplace。插件调用 `open` 打开当前项目或某个项目相对 Markdown 页面；Reader 选取可直接引用到当前会话输入框；`lookup_formal_object`、`inspect_dependencies`、`lookup_knowledge`、`inspect_lean_alignment`、`read_symbol_audit` 与 `verify` 提供按需的窄范围上下文。符号审计接口只读取用户已经运行的缓存结果，不会静默调用模型；没有明确的本地上下文时会打开 Math Workspace 的本机项目启动台。
 
 宿主提供唯一的当前本地项目时，侧边栏与会话入口直接打开它；有效配置启用工作区功能，无配置则进入阅读模式。没有明确上下文时显示项目选择与最近项目。各个面板独立保存所选项目、页面和滚动位置，可展开阅读长公式。正文从当前源码读取；只有主动点击选取弹窗中的引用按钮，内容才进入当前会话输入框。
+
+Reader 顶部的“来源”显示所选仓库工作树与分支；分离 HEAD 时显示提交短号，非 Git 目录与查询不可用也分别标识。展开来源可查看完整打开目录、工作树根和提交。来源跟随当前打开根只读查询，不切换分支、不读取远端或提交历史，也不是书稿版本；Git 查询失败不阻止阅读。
+
+每次明确打开文件或项目都会应用本次目标，即使宿主复用已有面板；同根明确指定页面也会跳转并清除旧滚动位置。同根未指定页面、或丢失视图后的普通恢复，保留阅读位置。重复投递不会重复打开，迟到的旧请求不会覆盖较新的选择；新目标失败时保留原 Reader 并提示失败。无参新入口仍尊重当前会话目录或宿主提供的明确上下文；最近项目只是选择列表，不作为跨会话默认，也不自动偏向主工作树。
 
 插件页面直接加载 Reader，数据通过 MCP 访问各视图的本机 Reader API；保留现有的项目与操作校验，不要求宿主允许嵌入本机 HTTP 页面。关闭面板会释放对应 Reader，MCP 退出会关闭其全部视图。缺少 UI 扩展支持的客户端仍可调用 `open` 获取普通浏览器 URL。安装或更新插件后，新建会话以刷新入口。
 

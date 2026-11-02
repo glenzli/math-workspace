@@ -1,5 +1,5 @@
 import { isReaderEmbedded, readerFetch } from './reader-route';
-import { persistReaderState, readerSearch } from './reader-host';
+import { persistReaderState, readerSearch, subscribeReaderLaunch } from './reader-host';
 
 export function readerViewStateChanged(): void {
     if (isReaderEmbedded()) window.dispatchEvent(new Event('math-workspace-reader-location'));
@@ -13,8 +13,17 @@ export function mountReaderEmbeddedView(main: HTMLElement): void {
     let pending = 0;
     let generation = 0;
     const initialQuery = new URLSearchParams(readerSearch());
-    const restorePath = initialQuery.get('path') || '';
+    let restorePath = initialQuery.get('path') || '';
     let restore = Number(initialQuery.get('readerScroll')) || 0;
+    const stopLaunch = subscribeReaderLaunch(event => {
+        if (event.phase === 'opening') { generation++; restore = 0; clearTimeout(pending); }
+        if (event.phase === 'ready') {
+            projectRoot = undefined;
+            const query = new URLSearchParams(readerSearch());
+            restorePath = query.get('path') || ''; restore = Number(query.get('readerScroll')) || 0;
+        }
+    });
+    window.addEventListener('pagehide', event => { if (!event.persisted) stopLaunch(); });
     const publish = () => {
         persistReaderState({
             projectRoot, pagePath: new URLSearchParams(readerSearch()).get('path') || '',

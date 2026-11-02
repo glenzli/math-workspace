@@ -1,5 +1,6 @@
 type ReaderState = { projectRoot?: string; pagePath?: string; scrollTop?: number; uiPreferences?: string };
 import type { ReaderReferenceContent } from './reader-references';
+import type { ReaderOpenRequest } from '../open-request';
 type HostWindow = Window & { openai?: {
     widgetState?: ReaderState; toolOutput?: unknown; toolResponseMetadata?: unknown;
     setWidgetState?: (state: ReaderState) => void; requestDisplayMode?: (request: { mode: string }) => Promise<unknown>;
@@ -14,6 +15,35 @@ let sequence = 0, parentOrigin = '*', stopped = false;
 let closing: Promise<unknown> | undefined;
 let recovering: Promise<void> | undefined;
 let viewGeneration = 0;
+let selectionGeneration = 0;
+let hostInitialized = false;
+let seedVersion = 0;
+let initialRequest: ReaderOpenRequest | undefined;
+let currentSession: string | undefined;
+const seenRequests = new Map<string, number>();
+const retiredSessions = new Set<string>();
+const opening = new Map<string, Promise<void>>();
+const selectionWaiters = new Set<() => void>();
+let pendingProjectSelection: { root?: string } | undefined;
+export interface ReaderLaunchEvent { phase: 'opening' | 'ready' | 'error'; state?: any; message?: string }
+const launchListeners = new Set<(event: ReaderLaunchEvent) => void>();
+export function subscribeReaderLaunch(listener: (event: ReaderLaunchEvent) => void): () => void {
+    launchListeners.add(listener); return () => launchListeners.delete(listener);
+}
+function launchEvent(event: ReaderLaunchEvent): void {
+    selectionWaiters.forEach(listener => listener());
+    launchListeners.forEach(listener => listener(event));
+}
+
+async function waitForCurrentOpening(): Promise<void> {
+    while (currentSession && opening.has(currentSession)) {
+        const work = opening.get(currentSession)!;
+        await new Promise<void>(resolve => {
+            const done = () => { selectionWaiters.delete(done); resolve(); };
+            selectionWaiters.add(done); void work.then(done, done);
+        });
+    }
+}
 let requestToken: string | undefined;
 const reconnectListeners = new Set<(state: string) => void>();
 let search = '';
@@ -82,17 +112,35 @@ function launchState(value: unknown): typeof initial {
 }
 
 function acceptLaunchResult(value: unknown): void {
-    if (initial || initialError) return;
     const result = objectValue(value);
     if (!result) return;
+    const metadata = objectValue(result._meta);
+    const rawRequest = objectValue(metadata?.readerOpenRequest) || objectValue(result.readerOpenRequest);
+    const openRequest = typeof rawRequest?.session === 'string' && Number.isSafeInteger(rawRequest.sequence) && Number(rawRequest.sequence) > 0
+        ? { session: rawRequest.session, sequence: Number(rawRequest.sequence) } : undefined;
+    const next = [metadata?.reader, objectValue(result.structuredContent)?.reader, result.reader].map(launchState).find(Boolean);
+    const failed = result.isError === true || result.status === 'error';
+    if (!next && !failed) return;
+    if (openRequest) {
+        if (retiredSessions.has(openRequest.session) || openRequest.sequence <= (seenRequests.get(openRequest.session) || 0)) return;
+        seenRequests.set(openRequest.session, openRequest.sequence);
+    } else if (initial || initialError || hostInitialized) return; // Legacy restoration has no replay ordering.
+    const text = Array.isArray(result.content) ? result.content.map(objectValue).find(item => item?.type === 'text')?.text : undefined;
+    const error = failed ? new Error(typeof text === 'string' ? text : 'The selected document could not be opened.') : undefined;
+    if (hostInitialized && openRequest) {
+        let work: Promise<void>;
+        work = reopenReader(next, error, openRequest).finally(() => {
+            if (opening.get(openRequest.session) === work) opening.delete(openRequest.session);
+        });
+        opening.set(openRequest.session, work); return;
+    }
+    seedVersion++;
+    initialRequest = openRequest;
+    initialError = error;
     if (result.isError === true || result.status === 'error') {
-        const text = Array.isArray(result.content) ? result.content.map(objectValue).find(item => item?.type === 'text')?.text : undefined;
-        initialError = new Error(typeof text === 'string' ? text : 'The selected document could not be opened.');
+        initial = undefined;
     } else {
-        initial = [objectValue(result._meta)?.reader, objectValue(result.structuredContent)?.reader, result.reader]
-            .map(launchState).find(state => state !== undefined);
-        // A ready-only output does not identify the file and must not bind the process directory.
-        if (!initial) return;
+        initial = next;
     }
     receiveSeed?.();
 }
@@ -156,21 +204,90 @@ export async function initializeReaderHost(): Promise<void> {
         const timer = setTimeout(() => { receiveSeed = undefined; reject(new Error('Math Workspace launch context did not arrive.')); }, 25000);
         receiveSeed = () => { clearTimeout(timer); receiveSeed = undefined; resolve(); };
     });
-    if (initialError) throw initialError;
-    if (!initial) throw new Error('Math Workspace launch context did not arrive.');
-    const resume = initial.projectRoot && saved.projectRoot === initial.projectRoot ? saved : {};
-    const state = { ...resume, ...initial };
-    restoredPage = !initial.pagePath && Boolean(resume.pagePath);
-    if (initial.pagePath) state.scrollTop = undefined;
+    while (true) {
+        const version = seedVersion, selected = initial, openRequest = initialRequest;
+        if (initialError) throw initialError;
+        if (!selected) throw new Error('Math Workspace launch context did not arrive.');
+        const state = selectedState(selected);
+        try { await call('reader_view', { viewKey, launcher: selected.launcher === true,
+            ...(state.projectRoot ? { projectRoot: state.projectRoot } : {}), ...(state.pagePath ? { pagePath: state.pagePath } : {}),
+            ...(openRequest ? { openRequest } : {}) }); }
+        catch (error) { if (version !== seedVersion) continue; throw error; }
+        if (version !== seedVersion) continue;
+        currentSession = openRequest?.session;
+        commitSelectedState(state);
+        hostInitialized = true; break;
+    }
+    document.documentElement.classList.add('reader-embedded');
+}
+
+function selectedState(selected: NonNullable<typeof initial>): ReaderState {
+    const resume = selected.projectRoot && saved.projectRoot === selected.projectRoot ? saved : {};
+    restoredPage = !selected.pagePath && Boolean(resume.pagePath);
+    return { ...resume, ...selected, ...(selected.pagePath ? { scrollTop: undefined } : {}) };
+}
+
+function commitSelectedState(state: ReaderState): void {
     saved = { projectRoot: state.projectRoot, pagePath: state.pagePath, scrollTop: state.scrollTop,
         ...(saved.uiPreferences ? { uiPreferences: saved.uiPreferences } : {}) };
-    await call('reader_view', { viewKey, launcher: initial?.launcher === true,
-        ...(state.projectRoot ? { projectRoot: state.projectRoot } : {}), ...(state.pagePath ? { pagePath: state.pagePath } : {}) });
     const query = new URLSearchParams();
     if (state.pagePath) query.set('path', state.pagePath);
     if (state.scrollTop) query.set('readerScroll', String(state.scrollTop));
     search = query.size ? '?' + query : '';
-    document.documentElement.classList.add('reader-embedded');
+}
+
+async function reopenReader(selected: typeof initial, error: Error | undefined, openRequest: ReaderOpenRequest): Promise<void> {
+    const current = () => !stopped && !retiredSessions.has(openRequest.session) && seenRequests.get(openRequest.session) === openRequest.sequence;
+    const known = currentSession === openRequest.session;
+    if (known) { selectionGeneration++; viewGeneration++; launchEvent({ phase: 'opening' }); }
+    const state = selected ? selectedState(selected) : undefined;
+    try {
+        await call('reader_view', { viewKey, launcher: selected?.launcher === true,
+            ...(state?.projectRoot ? { projectRoot: state.projectRoot } : {}), ...(state?.pagePath ? { pagePath: state.pagePath } : {}),
+            openRequest, ...(error ? { failed: true } : {}) });
+        if (!current()) return;
+        if (currentSession && currentSession !== openRequest.session) retiredSessions.add(currentSession);
+        currentSession = openRequest.session;
+        if (!known) { selectionGeneration++; viewGeneration++; launchEvent({ phase: 'opening' }); }
+        if (error) throw error;
+        const response = readerResponse(await call('reader_request', { viewKey, route: '/api/state' }));
+        if (!response.ok) throw new Error(await response.text());
+        const snapshot = await response.json();
+        if (!current()) return;
+        requestToken = snapshot.requestToken;
+        commitSelectedState(state!);
+        pendingProjectSelection = { root: state?.projectRoot };
+        reconnectListeners.forEach(listener => listener(JSON.stringify(snapshot)));
+        launchEvent({ phase: 'ready', state: snapshot });
+    } catch (failure) {
+        if (!current()) return;
+        const message = failure instanceof Error ? failure.message : String(failure);
+        if (message.includes('request expired')) {
+            retiredSessions.add(openRequest.session);
+            if (known) launchEvent({ phase: 'error', message });
+            return;
+        }
+        if (message.includes('request was superseded')) return;
+        // Another successful selection may have committed just before this failed attempt.
+        // Reconcile the actual retained view instead of presenting stale source identity.
+        try {
+            const response = readerResponse(await call('reader_request', { viewKey, route: '/api/state' }));
+            const snapshot = response.ok ? await response.json() : undefined;
+            if (current() && snapshot && (snapshot.rootPath !== saved.projectRoot || requestToken && snapshot.requestToken !== requestToken)) {
+                const contextResponse = readerResponse(await call('reader_request', { viewKey, route: '/api/plugin-context' }));
+                const context = await contextResponse.json();
+                if (current()) {
+                    commitSelectedState({ projectRoot: context.projectRoot, pagePath: context.pagePath });
+                    pendingProjectSelection = { root: context.projectRoot };
+                    requestToken = snapshot.requestToken;
+                    reconnectListeners.forEach(listener => listener(JSON.stringify(snapshot)));
+                    launchEvent({ phase: 'ready', state: snapshot });
+                }
+            }
+        } catch { /* The original opening error remains visible; never claim a different target is ready. */ }
+        if (!current()) return;
+        launchEvent({ phase: 'error', message });
+    }
 }
 
 // Plugin resources may have opaque origins. Keep their navigation in view state.
@@ -192,15 +309,24 @@ function isMissingView(error: unknown): boolean {
 
 async function recoverReaderView(generation: number): Promise<void> {
     if (stopped) throw new Error('Math Workspace panel is closed.');
+    while (true) {
+        if (generation !== viewGeneration) return;
+        const candidates = [...opening].filter(([session]) => !retiredSessions.has(session)).map(([, work]) => work);
+        if (!candidates.length) break;
+        if (currentSession && opening.has(currentSession)) await waitForCurrentOpening();
+        else await Promise.race(candidates);
+    }
     if (generation !== viewGeneration) return;
     if (!recovering) recovering = (async () => {
-        await call('reader_view', { viewKey, launcher: true,
+        const selection = selectionGeneration;
+        await call('reader_view', { viewKey, launcher: true, resume: true,
             ...(saved.projectRoot ? { projectRoot: saved.projectRoot } : {}), ...(saved.pagePath ? { pagePath: saved.pagePath } : {}) });
         // The restarted Reader has a new request token even when its revision is unchanged.
         const response = readerResponse(await call('reader_request', { viewKey, route: '/api/state' }));
         if (!response.ok) throw new Error(await response.text());
         const state = await response.json();
         if (stopped) throw new Error('Math Workspace panel is closed.');
+        if (selection !== selectionGeneration) return;
         requestToken = state.requestToken;
         viewGeneration++;
         reconnectListeners.forEach(listener => listener(JSON.stringify(state)));
@@ -209,8 +335,10 @@ async function recoverReaderView(generation: number): Promise<void> {
 }
 
 export async function readerHostFetch(route: string, options: RequestInit = {}): Promise<Response> {
+    if (currentSession && opening.has(currentSession)) await waitForCurrentOpening();
     if (recovering) await recovering;
     const generation = viewGeneration;
+    const selection = selectionGeneration;
     const headers = Object.fromEntries(new Headers(options.headers).entries());
     const method = (options.method || 'GET').toUpperCase();
     const read = () => {
@@ -226,12 +354,26 @@ export async function readerHostFetch(route: string, options: RequestInit = {}):
         await recoverReaderView(generation);
         // Preserve mutation outcomes: only a failed read is automatically replayed, once.
         if (method !== 'GET') throw error;
+        if (selection !== selectionGeneration) {
+            if (['/api/state', '/api/source-context', '/api/plugin-context'].includes(route)) return readerHostFetch(route, options);
+            throw new Error('Reader opening request was superseded.');
+        }
         result = await read();
     }
-    return readerResponse(result);
+    if (selection !== selectionGeneration) {
+        if (method === 'GET' && ['/api/state', '/api/source-context', '/api/plugin-context'].includes(route)) return readerHostFetch(route, options);
+        throw new Error('Reader opening request was superseded.');
+    }
+    const response = readerResponse(result);
+    if (method === 'GET' && route === '/api/state' && response.ok) {
+        const snapshot = await response.clone().json(); requestToken = snapshot.requestToken;
+    }
+    return response;
 }
 
 export function persistReaderState(value: ReaderState): void {
+    if (currentSession && opening.has(currentSession) || pendingProjectSelection && value.projectRoot !== pendingProjectSelection.root) return;
+    pendingProjectSelection = undefined;
     // Scroll can be saved before the asynchronous project context lookup finishes.
     saved = { ...saved, ...value, projectRoot: value.projectRoot ?? saved.projectRoot };
     host?.openai?.setWidgetState?.(saved);

@@ -1,50 +1,115 @@
 import * as path from 'node:path';
 import { startReaderServer, type FormalReaderServer } from '../reader/server';
+import { resolveReaderTarget } from '../reader/open-target';
+import type { ReaderOpenRequest } from '../reader/open-request';
+
+const { randomUUID } = require('node:crypto');
+const fs = require('node:fs/promises');
 
 const { fetch, AbortController, TextDecoder } = globalThis as any;
 
 interface ReaderEvent { sequence: number; type: string; data: string }
 interface ReaderView {
     reader: FormalReaderServer;
+    openedRoot?: string;
+    pagePath?: string;
     abort: any;
     events: ReaderEvent[];
     sequence: number;
     listeners: Set<() => void>;
+}
+interface OpenAttempt {
+    generation: number;
+    request?: ReaderOpenRequest;
+    target: string;
+    pending?: Promise<{ ready: boolean }>;
 }
 
 /** Keeps local Reader APIs on the server side of MCP, with one lifetime per app instance. */
 export class ReaderAppGateway {
     private closed = false;
     private views = new Map<string, ReaderView>();
-    private creating = new Map<string, Promise<ReaderView>>();
+    private attempts = new Map<string, OpenAttempt>();
+    private creating = new Map<string, Set<Promise<unknown>>>();
+    private readonly session = randomUUID();
+    private launchSequence = 0;
+    private retiring = new Set<Promise<unknown>>();
+    private closedViews = new Set<string>();
 
-    constructor(private readonly defaultRoot?: string) {}
+    constructor(private readonly defaultRoot?: string, private readonly startReader: typeof startReaderServer = startReaderServer) {}
 
-    async open(key: string, projectRoot?: string, launcher = false, pagePath?: string): Promise<{ ready: true }> {
+    issueOpenRequest(): ReaderOpenRequest { return { session: this.session, sequence: ++this.launchSequence }; }
+
+    async open(key: string, projectRoot?: string, launcher = false, pagePath?: string,
+        request?: ReaderOpenRequest, resume = false, failed = false): Promise<{ ready: boolean }> {
         if (this.closed) throw new Error('Math Workspace panel is closed.');
         if (!/^[a-f0-9]{32}$/.test(key)) throw new Error('Invalid Reader view identity.');
-        if (!this.views.has(key)) {
-            let pending = this.creating.get(key);
-            if (!pending) {
-                if (this.views.size + this.creating.size >= 16) throw new Error('Close an unused Math Workspace panel before opening another.');
-                pending = this.create(key, projectRoot, launcher, pagePath);
-                this.creating.set(key, pending);
+        if (this.closedViews.has(key)) throw new Error('Math Workspace panel is closed.');
+        if (request && (request.session !== this.session || !Number.isSafeInteger(request.sequence)
+            || request.sequence < 1 || request.sequence > this.launchSequence)) throw new Error('Reader opening request expired. Open the document again.');
+        const previous = this.attempts.get(key);
+        const target = JSON.stringify([projectRoot || '', launcher, pagePath || '', failed]);
+        if (request && previous?.request?.session === request.session) {
+            if (request.sequence < previous.request.sequence) throw new Error('Reader opening request was superseded.');
+            if (request.sequence === previous.request.sequence) {
+                if (previous.target !== target) throw new Error('Reader opening request target changed.');
+                if (previous.pending) return previous.pending;
+                return { ready: !failed && this.views.has(key) };
             }
-            try { await pending; }
-            finally { this.creating.delete(key); }
         }
-        return { ready: true };
+        if (!request && previous?.target === target && this.views.has(key)) return { ready: true };
+        // Missing-view recovery resumes the actual existing view, never an old saved target.
+        if (resume && this.views.has(key)) return { ready: true };
+        if (!this.views.has(key) && !this.creating.has(key) && new Set([...this.views.keys(), ...this.creating.keys()]).size >= 16) {
+            throw new Error('Close an unused Math Workspace panel before opening another.');
+        }
+        const attempt: OpenAttempt = { generation: (previous?.generation || 0) + 1, request, target };
+        this.attempts.set(key, attempt);
+        if (failed) { attempt.pending = Promise.resolve({ ready: false }); return attempt.pending; }
+        const pending = this.replace(key, attempt, projectRoot, launcher, pagePath);
+        attempt.pending = pending;
+        if (!this.creating.has(key)) this.creating.set(key, new Set());
+        this.creating.get(key)!.add(pending);
+        try { return await pending; }
+        finally {
+            this.creating.get(key)?.delete(pending);
+            if (!this.creating.get(key)?.size) this.creating.delete(key);
+        }
     }
 
-    private async create(key: string, projectRoot?: string, launcher = false, pagePath?: string): Promise<ReaderView> {
+    private async replace(key: string, attempt: OpenAttempt, projectRoot?: string, launcher = false, pagePath?: string): Promise<{ ready: true }> {
         const requested = projectRoot || (launcher ? undefined : this.defaultRoot);
-        const reader = await startReaderServer({ rootPath: requested ? path.resolve(requested) : undefined, initialPagePath: pagePath });
-        if (this.closed) { await reader.close(); throw new Error('Math Workspace panel is closed.'); }
-        const view: ReaderView = { reader, abort: new AbortController(), events: [], sequence: 0, listeners: new Set() };
+        const target = requested ? await resolveReaderTarget(path.resolve(requested)) : undefined;
+        if (pagePath) {
+            if (!target || path.isAbsolute(pagePath) || pagePath.includes('\\') || path.extname(pagePath).toLowerCase() !== '.md') throw new Error('Choose a Markdown page inside the selected folder.');
+            const page = await fs.realpath(path.resolve(target.rootPath, pagePath));
+            const relative = path.relative(target.rootPath, page);
+            if (!relative || relative.startsWith('..' + path.sep) || relative === '..' || path.isAbsolute(relative)
+                || !(await fs.stat(page)).isFile()) throw new Error('Choose a Markdown page inside the selected folder.');
+        }
+        const reader = await this.startReader({ rootPath: target?.rootPath, initialPagePath: pagePath || target?.pagePath });
+        if (this.closed || this.attempts.get(key) !== attempt) {
+            await reader.close(); throw new Error('Reader opening request was superseded.');
+        }
+        const selectedPage = pagePath || target?.pagePath;
+        if (selectedPage && !target?.configurationError) {
+            try {
+                const response = await fetch(reader.url + '/api/page?path=' + encodeURIComponent(selectedPage));
+                if (!response.ok) throw new Error('The selected Markdown page is unavailable in this Reader.');
+                await response.body?.cancel();
+            } catch (error) { await reader.close(); throw error; }
+        }
+        if (this.closed || this.attempts.get(key) !== attempt) { await reader.close(); throw new Error('Reader opening request was superseded.'); }
+        const view: ReaderView = { reader, openedRoot: reader.rootPath, pagePath: selectedPage, abort: new AbortController(), events: [], sequence: 0, listeners: new Set() };
+        const previous = this.views.get(key);
         this.views.set(key, view);
-        // The existing SSE stream supplies file changes and source navigation; no browser HTTP connection is needed.
         void this.watch(view);
-        return view;
+        if (previous) {
+            previous.abort.abort(); previous.listeners.forEach(notify => notify());
+            const retiring = previous.reader.close().catch(error => console.warn('[math-workspace] Previous Reader close failed', error));
+            this.retiring.add(retiring); void retiring.finally(() => this.retiring.delete(retiring));
+        }
+        return { ready: true };
     }
 
     private async watch(view: ReaderView): Promise<void> {
@@ -89,7 +154,8 @@ export class ReaderAppGateway {
         if (rawPath === '/api/plugin-context') {
             if (method !== 'GET') throw new Error('Reader context supports GET only.');
             return { status: 200, headers: { 'content-type': 'application/json' },
-                body: Buffer.from(JSON.stringify({ projectRoot: view.reader.rootPath })).toString('base64') };
+                body: Buffer.from(JSON.stringify({ projectRoot: view.reader.rootPath,
+                    ...(view.openedRoot === view.reader.rootPath && view.pagePath ? { pagePath: view.pagePath } : {}) })).toString('base64') };
         }
         const allowedHeaders: Record<string, string> = {};
         for (const [name, value] of Object.entries(headers)) {
@@ -97,6 +163,7 @@ export class ReaderAppGateway {
         }
         const response = await fetch(view.reader.url + route, { method, headers: allowedHeaders, body, signal: view.abort.signal });
         const bytes = Buffer.from(await response.arrayBuffer());
+        if (this.views.get(key) !== view) throw new Error('Reader opening request was superseded.');
         if (bytes.length > 16 * 1024 * 1024) throw new Error('Reader response is too large.');
         const responseHeaders: Record<string, string> = {};
         for (const name of ['content-type', 'content-security-policy']) {
@@ -120,17 +187,21 @@ export class ReaderAppGateway {
     }
 
     async closeView(key: string): Promise<void> {
-        await this.creating.get(key)?.catch(() => undefined);
+        this.closedViews.add(key);
+        this.attempts.delete(key);
         const view = this.views.get(key);
-        if (!view) return;
         this.views.delete(key);
-        view.abort.abort(); view.listeners.forEach(notify => notify());
-        await view.reader.close();
+        if (view) {
+            view.abort.abort(); view.listeners.forEach(notify => notify());
+            await view.reader.close();
+        }
+        await Promise.allSettled([...(this.creating.get(key) || [])]);
     }
 
     async close(): Promise<void> {
         this.closed = true;
-        await Promise.allSettled([...this.creating.values()]);
+        await Promise.allSettled([...this.creating.values()].flatMap(pending => [...pending]));
         await Promise.allSettled([...this.views.keys()].map(key => this.closeView(key)));
+        await Promise.allSettled([...this.retiring]);
     }
 }

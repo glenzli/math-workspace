@@ -1,5 +1,6 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import { readReaderSourceContext } from './source-context';
 import { sendInteractiveFigure } from '../figures/server';
 import {
     buildRuntimeDefinitions,
@@ -220,6 +221,7 @@ function stateProjection(snapshot: WorkspaceSnapshot, rootPath: string): Record<
         revision: snapshot.revision,
         refreshedAt: snapshot.refreshedAt,
         rootName: path.basename(rootPath),
+        rootPath,
         projectId: createHash('sha256').update(rootPath).digest('hex'),
         mode: snapshot.state.mode || 'workspace',
         initialPagePath: snapshot.state.initialPagePath,
@@ -254,6 +256,7 @@ async function readerStateProjection(
         revision: 0,
         refreshedAt: '',
         rootName: '',
+        ...(rootPath ? { rootPath } : {}),
         language: 'zh',
         pages: [],
         definitions: [],
@@ -587,6 +590,15 @@ export async function startReaderServer(options: FormalReaderServerOptions): Pro
                 }
                 sendJson(response, 200, await readerStateProjection(workspace, rootPath, projects, requestToken, configurationError));
                 return;
+            }
+
+            if (url.pathname === '/api/source-context') {
+                if (request.method !== 'GET') { sendText(response, 405, 'Math Workspace is read-only.'); return; }
+                const selectedRoot = rootPath;
+                if (!selectedRoot) { sendJson(response, 200, { projectRoot: '', status: 'unavailable' }); return; }
+                const context = await readReaderSourceContext(selectedRoot);
+                if (rootPath !== selectedRoot || projectChanging) { sendText(response, 409, 'The reading folder changed.'); return; }
+                sendJson(response, 200, context); return;
             }
 
             if (url.pathname === '/api/events') {

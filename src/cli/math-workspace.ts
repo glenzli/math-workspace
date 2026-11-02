@@ -11,6 +11,8 @@ import { writeMarkdownExport } from './markdown-export';
 import {
     DEFAULT_CONFIG,
     MarkdownFence,
+    exampleEndMarkerKind,
+    stripExampleEndMarkers,
     FORMAL_KIND_POLICIES,
     FORMAL_TYPE_PATTERN,
     stripSolutionAssociation,
@@ -910,7 +912,9 @@ function compileFormalMarkdownContent(content, sourceFilePath, state, options: {
     const linkTargetMode = options.linkTargetMode || 'root';
 
     const compiled = lines.map((line, index) => {
-        if (codeFence.consume(line) || (line.trim() && !literalLines[index]?.trim())) return line;
+        if (codeFence.consume(line)) return line;
+        if (exampleEndMarkerKind(line)) return '';
+        if (line.trim() && !literalLines[index]?.trim()) return line;
 
         const markerCompiled = compileFormalMarkerLine(staticFigureMarkdown(line), state);
         return splitProtectedInlineSegments(markerCompiled).map(part => {
@@ -1707,7 +1711,7 @@ async function renderPdfFile(inputMarkdownPath, outputPdfPath, options) {
     let layoutInput = '';
     try {
         const source = await fs.readFile(inputMarkdownPath, 'utf8');
-        const formatted = figureMarkdownForPdf(noteMarkdownForPdf(source));
+        const formatted = figureMarkdownForPdf(noteMarkdownForPdf(stripExampleEndMarkers(source)));
         if (formatted !== source) {
             layoutInput = path.join(path.dirname(inputMarkdownPath), `.${path.basename(inputMarkdownPath)}.layout-${process.pid}-${Date.now()}.md`);
             await fs.writeFile(layoutInput, formatted, 'utf8');

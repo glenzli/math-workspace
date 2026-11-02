@@ -3,7 +3,7 @@ import { readerLabel, readerText, readerAttribute, refreshReaderLabels, readerWo
 import { revealExerciseTarget } from './reader-exercises';
 import './styles.css';
 import { readerFetch, readerEvents, isReaderEmbedded } from './reader-route';
-import { initializeReaderHost, isReaderPageRestored, expandReader, readerExpansionTarget, subscribeReaderHostContext, readerHistory, readerSearch, canReferenceReaderInConversation, referenceReaderInConversation, type ReaderEvents } from './reader-host';
+import { initializeReaderHost, isReaderPageRestored, expandReader, readerExpansionTarget, subscribeReaderHostContext, subscribeReaderLaunch, readerHistory, readerSearch, canReferenceReaderInConversation, referenceReaderInConversation, type ReaderEvents, type ReaderLaunchEvent } from './reader-host';
 import { readerReference } from './reader-references';
 import { mountReaderAssets } from './reader-assets';
 import { mountReaderEmbeddedView, readerViewStateChanged } from './reader-embed';
@@ -14,6 +14,7 @@ import { ReaderPublication } from './reader-publication';
 import { ReaderCreatePage } from './reader-create-page';
 import { ReaderSearch } from './reader-search';
 import { ReaderPlainNavigation } from './reader-plain-navigation';
+import { ReaderSourceBadge } from './reader-source-context';
 import { ReaderChangeNavigation } from './reader-change-navigation';
 import {
     createFormalRenderer,
@@ -66,6 +67,7 @@ interface DefinitionSummary {
 }
 
 interface ReaderState {
+    rootPath?: string;
     mode?: 'workspace' | 'reading';
     initialPagePath?: string;
     configurationError?: string;
@@ -718,6 +720,8 @@ class ReaderApplication {
     private readonly markdown = createFormalRenderer();
     private readonly readingMarkdown = createReadingRenderer();
     private plainNavigation?: ReaderPlainNavigation;
+    private sourceContext?: ReaderSourceBadge;
+    private openingSelection = false;
     private state: ReaderState | undefined;
     private page: ReaderPagePayload | undefined;
     private currentPath = '';
@@ -816,6 +820,7 @@ class ReaderApplication {
             '<nav id="reader-page-nav" class="reader-page-nav"></nav>',
             '</aside>',
             '<main id="reader-main" class="reader-main">',
+            '<div class="reader-chrome">',
             '<header class="reader-toolbar">',
             '<button id="reader-navigation-toggle" class="icon-button reader-navigation-toggle" type="button"></button>',
             '<div class="reader-history"><button id="reader-back" class="icon-button" aria-label="Back"></button><button id="reader-forward" class="icon-button" aria-label="Forward"></button></div>',
@@ -831,12 +836,13 @@ class ReaderApplication {
             (isReaderEmbedded() ? '<button id="reader-expand" class="tool-button" type="button" aria-label="Full screen"></button>' : ''),
             '</div>',
             '<span id="reader-live" class="reader-live" aria-live="polite"></span>',
-            '</header><article id="reader-article" class="reader-article"></article></main>',
+            '</header><div id="reader-source-context" class="reader-source-context" hidden></div></div><article id="reader-article" class="reader-article"></article></main>',
             '</div>'
         ].join('');
         this.main = this.root.querySelector('#reader-main') as HTMLElement;
         this.article = this.root.querySelector('#reader-article') as HTMLElement;
         this.pageTitle = this.root.querySelector('#reader-page-title') as HTMLElement;
+        this.sourceContext = new ReaderSourceBadge(this.root.querySelector('#reader-source-context')!, () => this.uiLanguage, readerFetch);
         this.plainNavigation = new ReaderPlainNavigation(this.root.querySelector('#reader-page-nav')!, {
             context: () => ({ project: this.state?.projectId, token: this.state?.requestToken, language: this.uiLanguage, pages: this.state?.pages || [], currentPath: this.currentPath }),
             request: readerFetch, open: path => this.openPage(path, 'push'), report: message => this.reportLive(message)
@@ -883,7 +889,8 @@ class ReaderApplication {
             finally { button.disabled = false; this.updateExpandReaderButton(); }
         });
         const stopHostContext = subscribeReaderHostContext(() => this.updateExpandReaderButton());
-        window.addEventListener('pagehide', event => { if (!event.persisted) stopHostContext(); });
+        const stopLaunch = subscribeReaderLaunch(event => { void this.readerLaunchChanged(event); });
+        window.addEventListener('pagehide', event => { if (!event.persisted) { stopHostContext(); stopLaunch(); } });
         this.updateFontSize(this.fontSize, false);
         this.setSourceLineNumbers(this.sourceLineNumbersVisible, false);
         window.addEventListener('resize', () => this.queueSourceLineNumberAlignment());
@@ -1124,6 +1131,34 @@ class ReaderApplication {
         this.applyState(await this.fetchJson<ReaderState>('/api/state'));
     }
 
+    private async readerLaunchChanged(event: ReaderLaunchEvent): Promise<void> {
+        if (event.phase === 'opening') {
+            this.openingSelection = true;
+            this.pageRequestId++;
+            this.pageAnalysis.cancel();
+            this.root.setAttribute('aria-busy', 'true');
+            readerText(this.liveStatus, () => this.uiLanguage === 'en' ? 'Opening selected source…' : '正在打开所选来源…');
+            return;
+        }
+        this.openingSelection = false;
+        this.root.removeAttribute('aria-busy');
+        if (event.phase === 'error') {
+            readerText(this.liveStatus, () => (this.uiLanguage === 'en' ? 'Could not open the selected source. ' : '未能打开所选来源。') + (event.message || ''));
+            return;
+        }
+        this.pageRequestId++;
+        this.page = undefined; this.currentPath = '';
+        this.historyPaths = []; this.historyIndex = -1;
+        this.selectedPagePaths = []; this.selectionAnchorPath = '';
+        this.article.replaceChildren(); this.pageTitle.replaceChildren();
+        this.root.querySelector('.reader-shell')?.classList.remove('is-project-launcher');
+        this.applyState(event.state as ReaderState);
+        this.liveStatus.textContent = '';
+        if (!this.state?.available) { this.renderProjectLauncher(); return; }
+        try { await this.openInitialPage(); this.installRealtimeUpdates(); }
+        catch (error) { this.reportLive(error instanceof Error ? error.message : String(error)); }
+    }
+
     private applyState(state: ReaderState): void {
         const projectChanged = this.state?.projectId !== state.projectId;
         this.pageAnalysis?.cancel();
@@ -1134,6 +1169,7 @@ class ReaderApplication {
         if (projectChanged || this.state?.mode !== state.mode) this.plainNavigation?.reset();
         if (formulaContextChanged) this.formulaLayout?.dispose();
         this.state = state;
+        this.sourceContext?.bind(state.rootPath);
         if (this.readingOnly) this.uncommitted?.setEnabled(false);
         if (this.readingOnly && projectChanged && window.innerWidth <= 700) this.setNavigationCollapsed(true, false);
         this.uncommitted?.bindProject(!this.readingOnly && state.projectId ? { project: state.projectId, token: state.requestToken || '', revision: state.revision } : undefined);
@@ -1754,6 +1790,7 @@ class ReaderApplication {
         preserveScroll = false,
         sourceLocation?: ReaderSourceLocation
     ): Promise<void> {
+        if (this.openingSelection) return;
         if (!this.state || (!this.readingOnly && !this.state.pages.some(page => page.filePath === filePath))) return;
         if (!this.selectedPagePaths.includes(filePath)) {
             this.selectedPagePaths = [filePath];
@@ -1798,6 +1835,8 @@ class ReaderApplication {
                 this.main.scrollTop = preserveScroll ? previousScroll : 0;
             }
             readerViewStateChanged();
+        } catch (error) {
+            if (requestId === this.pageRequestId) throw error;
         } finally {
             if (requestId === this.pageRequestId) this.article.classList.remove('is-loading');
         }
