@@ -1286,19 +1286,19 @@ a { color: inherit; }
 }
 
 
-.reader-exercise-support {
+:is(.reader-exercise-support, .reader-details) {
     margin: 1rem 0;
     padding: 0.75rem 1rem;
     border-inline-start: 2px solid var(--reader-border-strong);
     background: color-mix(in srgb, currentColor 3%, transparent);
 }
-.reader-exercise-support > summary { cursor: pointer; font-weight: 600; }
-.reader-exercise-support[open] > summary { margin-bottom: 1rem; }
+:is(.reader-exercise-support, .reader-details) > summary { cursor: pointer; font-weight: 600; }
+:is(.reader-exercise-support, .reader-details)[open] > summary { margin-bottom: 1rem; }
 .reader-exercise-back { margin-inline-start: 1rem; font-size: 0.85em; font-weight: normal; }
 .reader-exercise-links { font-size: 0.9em; }
 @media print {
-    .reader-exercise-support > * { display: block !important; }
-    .reader-exercise-support::details-content { content-visibility: visible !important; }
+    :is(.reader-exercise-support, .reader-details) > * { display: block !important; }
+    :is(.reader-exercise-support, .reader-details)::details-content { content-visibility: visible !important; }
 }
 
 /* Academic archive views share Reader chrome and render archived source only. */

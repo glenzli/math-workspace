@@ -20,13 +20,27 @@ export function installExerciseRules(markdown: MarkdownIt): void {
             const index = state.tokens.findIndex((token: any) => token.level === 0 && token.map && token.map[0] >= line);
             return index < 0 ? state.tokens.length : index;
         };
+        // Automatic folds must not cross a disclosure boundary authored in the manuscript.
+        const boundedEnd = (start: number, end: number) => {
+            let depth = 0, safe = start;
+            for (let index = start; index < end; index++) {
+                const token = state.tokens[index];
+                if (token.tag === 'details' && token.meta?.valid) {
+                    if (token.meta.kind === 'open') depth++;
+                    else if (!depth) return index;
+                    else depth--;
+                }
+                if (!depth) safe = index + 1;
+            }
+            return safe;
+        };
         for (const [id, label] of Object.entries(labels)) {
             if (label.filePath !== state.env.readerCurrentFilePath || label.startLine === undefined
                 || state.env.readerMarkersByLine?.[label.startLine] !== id) continue;
             if (label.type === 'exercise') {
                 for (const range of label.supportRanges || []) {
                     const start = blockIndex(range.startLine);
-                    const end = blockIndex(range.endLine + 1);
+                    const end = boundedEnd(start, blockIndex(range.endLine + 1));
                     if (start >= end) continue;
                     const title = range.kind === 'hint' ? (english ? 'Hint' : '提示') : (english ? 'Solution' : '解答');
                     append(start, `<details class="reader-exercise-support" data-exercise-support="${range.kind}"><summary>${title}</summary>\n`);
@@ -41,7 +55,7 @@ export function installExerciseRules(markdown: MarkdownIt): void {
             }
             if (label.type === 'solution' && label.bodyEndLine !== undefined) {
                 const start = blockIndex(label.startLine);
-                const end = blockIndex(label.bodyEndLine + 1);
+                const end = boundedEnd(start, blockIndex(label.bodyEndLine + 1));
                 if (start >= end) continue;
                 // The disclosure owns the stable anchor, so navigation can reveal the full answer.
                 for (const token of state.tokens) if (token.attrGet('id') === `formal-${id}`) token.attrSet('id', `solution-body-${id}`);

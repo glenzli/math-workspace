@@ -5,6 +5,7 @@ import * as crypto from 'node:crypto';
 import { staticFigureMarkdown } from '../figures/reference';
 import { figureMarkdownForPdf } from '../figures/captions';
 import { noteMarkdownForPdf } from '../notes/pdf';
+import { detailsMarkdownForPdf } from '../markdown/details';
 import { collectResources, normalizeDisplayMath, rebaseMarkdownResources, literalMarkdownMask } from '../publication/resources';
 import { writeMarkdownExport } from './markdown-export';
 
@@ -1071,7 +1072,7 @@ function frontMatterMarkdownWithSafeHeadings(content, includeHeadingsInToc) {
 function markdownToLatexSnippet(content, sourceLabel) {
     const result = spawnSync('pandoc', ['-f', 'markdown', '-t', 'latex'], {
         cwd: ROOT,
-        input: noteMarkdownForPdf(content),
+        input: noteMarkdownForPdf(detailsMarkdownForPdf(content)),
         encoding: 'utf8'
     });
 
@@ -1711,7 +1712,7 @@ async function renderPdfFile(inputMarkdownPath, outputPdfPath, options) {
     let layoutInput = '';
     try {
         const source = await fs.readFile(inputMarkdownPath, 'utf8');
-        const formatted = figureMarkdownForPdf(noteMarkdownForPdf(stripExampleEndMarkers(source)));
+        const formatted = figureMarkdownForPdf(noteMarkdownForPdf(detailsMarkdownForPdf(stripExampleEndMarkers(source))));
         if (formatted !== source) {
             layoutInput = path.join(path.dirname(inputMarkdownPath), `.${path.basename(inputMarkdownPath)}.layout-${process.pid}-${Date.now()}.md`);
             await fs.writeFile(layoutInput, formatted, 'utf8');

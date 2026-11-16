@@ -5,6 +5,7 @@ import { FORMAL_TYPE_PATTERN, stripSolutionAssociation, stripExampleEndMarkers }
 import { MarkdownFence } from '../../../packages/core/src/markdown-fence';
 import { isPageLabelType } from '../../../packages/core/src/page-structure';
 import { installExerciseRules } from './reader-exercises';
+import { installMarkdownDetails } from '../../markdown/details';
 import MarkdownIt from 'markdown-it';
 import { installInteractiveFigureRule } from './reader-figures';
 import { installFigureCaptionRule } from '../../figures/captions';
@@ -609,6 +610,7 @@ function installWorkspaceLinkRule(markdown: MarkdownIt, resolvePath = resolveRea
 /** Plain documents share math and local resources without formal syntax or exercise rewriting. */
 export function createReadingRenderer(): MarkdownIt {
     const markdown = new MarkdownIt({ html: false, linkify: false, typographer: false });
+    installMarkdownDetails(markdown);
     installSourceBoundaryRule(markdown);
     installMathRules(markdown);
     installWorkspaceLinkRule(markdown, resolveReadingPath);
@@ -638,6 +640,7 @@ export function renderReadingDocument(markdown: MarkdownIt, source: string, opti
 
 export function createFormalRenderer(): MarkdownIt {
     const markdown = new MarkdownIt({ html: false, linkify: false, typographer: false });
+    installMarkdownDetails(markdown);
     installSourceBoundaryRule(markdown);
     installMathRules(markdown);
     installFormalRules(markdown);

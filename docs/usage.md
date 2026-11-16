@@ -29,6 +29,8 @@ The short version:
 
 ### Core Syntax
 
+Plain and formal reading support `<details>` / `<summary>` disclosure blocks, including nesting and the boolean `open` attribute for initially expanded content. Put tags on their own lines and leave a blank line after `</summary>`; the body continues to render Markdown, formulas, and formal references. Following a reference reveals the containing disclosures, and PDF output retains the summary title and complete body. This does not enable other HTML tags, and other tag attributes are discarded.
+
 Draft with temporary IDs:
 
 ```markdown
@@ -1209,6 +1211,8 @@ local engine is installed.
 - 工具闭环：进入任务或索引可能过期时运行 `prepare`，普通编辑后运行 `finish <file-or-dir>`（它会校验）；仅在直接 `finalize`、执行迁移或独立 release 门禁时另行运行 `verify`。
 
 ## 核心语法
+
+普通阅读和 formal 阅读均支持 `<details>` / `<summary>` 折叠区块，包括嵌套和表示默认展开的 `open` 属性。建议将标签独占一行，并在 `</summary>` 后留空行；内部仍按 Markdown、公式和正式引用渲染。引用跳转会展开包含目标的区块，PDF 导出保留摘要标题及全部正文。其他 HTML 标签不会因此开放，标签上的其他属性不保留。
 
 写作时先使用临时 ID：
 
