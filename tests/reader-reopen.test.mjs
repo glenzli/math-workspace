@@ -87,19 +87,30 @@ export async function testReaderReopen() {
         assert.equal((await json(freshKey)).rootPath, fixture.main, 'A new panel uses a new identity.');
         const restarted = new ReaderAppGateway(undefined, start);
         try {
-            await assert.rejects(restarted.open('c'.repeat(32), fixture.linked, false, undefined, request()), /expired/);
-            await restarted.open('c'.repeat(32), fixture.main, true, 'book/02-second.md', undefined, true);
-            assert.equal(JSON.parse(Buffer.from((await restarted.request('c'.repeat(32), '/api/plugin-context')).body, 'base64')).pagePath, 'book/02-second.md');
+            const view = 'c'.repeat(32);
+            const context = async () => JSON.parse(Buffer.from((await restarted.request(view, '/api/plugin-context')).body, 'base64'));
+            const selected = request();
+            assert.equal((await restarted.open(view, fixture.linked, false, 'book/01-first.md', selected)).ready, true,
+                'The panel can open an explicit selection issued by another MCP process.');
+            assert.deepEqual(await context(), { projectRoot: fixture.linked, pagePath: 'book/01-first.md' });
+            const delayed = request(), local = restarted.issueOpenRequest();
+            await restarted.open(view, fixture.main, false, 'book/02-second.md', local);
+            await assert.rejects(restarted.open(view, fixture.linked, false, 'book/01-first.md', delayed), /superseded/);
+            assert.deepEqual(await context(), { projectRoot: fixture.main, pagePath: 'book/02-second.md' });
+            await restarted.open(view, fixture.linked, true, 'book/01-first.md', undefined, true);
+            assert.deepEqual(await context(), { projectRoot: fixture.main, pagePath: 'book/02-second.md' });
+            await restarted.open(view, fixture.linked, false, 'book/02-second.md', request());
+            assert.deepEqual(await context(), { projectRoot: fixture.linked, pagePath: 'book/02-second.md' });
         } finally { await restarted.close(); }
     } finally { barriers.forEach(barrier => barrier.resolve()); await gateway?.close(); await fixture.close(); }
 }
 
 async function testHostReopen() {
-    const session = randomUUID(), f = await readerRecoveryFixture({ projectRoot: '/old-worktree', pagePath: 'book/one.md' }, { session, sequence: 1 });
+    const session = randomUUID(), f = await readerRecoveryFixture({ projectRoot: '/old-worktree', pagePath: 'book/one.md' }, { session, sequence: 1, issuedAt: 1 });
     const events = [];
     f.exports.subscribeReaderLaunch(event => events.push(event));
-    const seed = (sequence, root, pagePath, error) => ({ ...(error ? { isError: true, content: [{ type: 'text', text: error }] } : {}),
-        _meta: { ...(root ? { reader: { projectRoot: root, ...(pagePath ? { pagePath } : {}) } } : {}), readerOpenRequest: { session, sequence } } });
+    const seed = (sequence, root, pagePath, error, issuer = session, issuedAt = sequence) => ({ ...(error ? { isError: true, content: [{ type: 'text', text: error }] } : {}),
+        _meta: { ...(root ? { reader: { projectRoot: root, ...(pagePath ? { pagePath } : {}) } } : {}), readerOpenRequest: { session: issuer, sequence, issuedAt } } });
     const send = value => f.receive({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: value });
     const flush = async () => { await f.flush(); await f.flush(); };
     const complete = async (call, root, token) => {
@@ -155,15 +166,21 @@ async function testHostReopen() {
         assert.equal(f.calls('reader_view').at(-1).params.arguments.pagePath, 'book/globals.md', 'Legacy hosts can deliver canonical toolResponseMetadata directly.');
         await complete(f.calls('reader_view').at(-1), '/main', 'globals-token');
         assert.equal(f.exports.readerSearch(), '?path=book%2Fglobals.md');
-        const restarted = { _meta: { reader: { projectRoot: '/restarted', pagePath: 'book/new.md' }, readerOpenRequest: { session: randomUUID(), sequence: 1 } } };
+        const nextSession = randomUUID();
+        const restarted = seed(1, '/restarted', 'book/new.md', undefined, nextSession, 13);
         send(restarted); await complete(f.calls('reader_view').at(-1), '/restarted', 'restart-token');
         const restartCount = f.calls('reader_view').length;
-        send(seed(99, '/old-worktree')); await flush();
-        assert.equal(f.calls('reader_view').length, restartCount, 'Notifications from a retired server session cannot reopen an old selection.');
-        const expired = { _meta: { reader: { projectRoot: '/expired' }, readerOpenRequest: { session: randomUUID(), sequence: 1 } } };
-        send(expired);
-        f.reply(f.calls('reader_view').at(-1), { isError: true, content: [{ type: 'text', text: 'Reader opening request expired. Open the document again.' }] }); await flush();
-        assert.equal(f.exports.readerSearch(), '?path=book%2Fnew.md');
+        send(seed(11, '/old-worktree', undefined, undefined, session, 12)); await flush();
+        assert.equal(f.calls('reader_view').length, restartCount, 'Delayed notifications from another launcher cannot reopen an old selection.');
+        send(seed(12, '/older', 'book/old.md', undefined, session, 14));
+        const earlier = f.calls('reader_view').at(-1);
+        send(seed(2, '/newer', 'book/newer.md', undefined, nextSession, 15));
+        await complete(f.calls('reader_view').at(-1), '/newer', 'newer-token');
+        f.reply(earlier, { structuredContent: { ready: true } }); await flush();
+        assert.equal(f.exports.readerSearch(), '?path=book%2Fnewer.md');
+        send(seed(13, '/main', 'book/later.md', undefined, session, 16));
+        await complete(f.calls('reader_view').at(-1), '/main', 'later-token');
+        assert.equal(f.exports.readerSearch(), '?path=book%2Flater.md', 'Earlier launchers can still send fresh selections.');
     } finally { await f.dispose(); }
 }
 

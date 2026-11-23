@@ -4,6 +4,7 @@ import { resolveReaderTarget } from '../reader/open-target';
 import type { ReaderOpenRequest } from '../reader/open-request';
 
 const { randomUUID } = require('node:crypto');
+const { performance } = require('node:perf_hooks');
 const fs = require('node:fs/promises');
 
 const { fetch, AbortController, TextDecoder } = globalThis as any;
@@ -38,20 +39,27 @@ export class ReaderAppGateway {
 
     constructor(private readonly defaultRoot?: string, private readonly startReader: typeof startReaderServer = startReaderServer) {}
 
-    issueOpenRequest(): ReaderOpenRequest { return { session: this.session, sequence: ++this.launchSequence }; }
+    issueOpenRequest(): ReaderOpenRequest {
+        return { session: this.session, sequence: ++this.launchSequence, issuedAt: performance.timeOrigin + performance.now() };
+    }
 
     async open(key: string, projectRoot?: string, launcher = false, pagePath?: string,
         request?: ReaderOpenRequest, resume = false, failed = false): Promise<{ ready: boolean }> {
         if (this.closed) throw new Error('Math Workspace panel is closed.');
         if (!/^[a-f0-9]{32}$/.test(key)) throw new Error('Invalid Reader view identity.');
         if (this.closedViews.has(key)) throw new Error('Math Workspace panel is closed.');
-        if (request && (request.session !== this.session || !Number.isSafeInteger(request.sequence)
-            || request.sequence < 1 || request.sequence > this.launchSequence)) throw new Error('Reader opening request expired. Open the document again.');
+        // Codex can resolve the selection and run the panel in separate MCP processes.
+        if (request && (!Number.isSafeInteger(request.sequence) || request.sequence < 1
+            || request.session === this.session && request.sequence > this.launchSequence)) throw new Error('Invalid Reader opening request.');
         const previous = this.attempts.get(key);
         const target = JSON.stringify([projectRoot || '', launcher, pagePath || '', failed]);
-        if (request && previous?.request?.session === request.session) {
-            if (request.sequence < previous.request.sequence) throw new Error('Reader opening request was superseded.');
-            if (request.sequence === previous.request.sequence) {
+        if (request && previous?.request) {
+            const last = previous.request;
+            const sameSession = request.session === last.session;
+            const earlier = sameSession ? request.sequence < last.sequence
+                : request.issuedAt !== undefined && last.issuedAt !== undefined && request.issuedAt < last.issuedAt;
+            if (earlier) throw new Error('Reader opening request was superseded.');
+            if (sameSession && request.sequence === last.sequence) {
                 if (previous.target !== target) throw new Error('Reader opening request target changed.');
                 if (previous.pending) return previous.pending;
                 return { ready: !failed && this.views.has(key) };

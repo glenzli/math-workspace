@@ -13,7 +13,7 @@ const RESOURCE_URI = 'ui://math-workspace/reader-v2.html';
 /** Register the two host entrypoints and app-only view lifecycle on one Reader resource. */
 export function registerReaderApp(server: McpServer, defaultRoot?: string): ReaderAppGateway {
     const gateway = new ReaderAppGateway(defaultRoot);
-    const openRequest = z.object({ session: z.string().uuid(), sequence: z.number().int().positive() }).optional();
+    const openRequest = z.object({ session: z.string().uuid(), sequence: z.number().int().positive(), issuedAt: z.number().finite().nonnegative().optional() }).optional();
     server.registerResource('math-workspace-reader', RESOURCE_URI, {
         title: 'Math Workspace', mimeType: 'text/html;profile=mcp-app',
         description: 'The local Math Workspace Reader, shared by sidebar and conversation entrypoints.'
@@ -112,7 +112,7 @@ export function registerReaderApp(server: McpServer, defaultRoot?: string): Read
     }, async ({ viewKey, projectRoot, pagePath, scrollTop, launcher, openRequest, resume, failed }) => {
         try {
             return { content: [], structuredContent: await gateway.open(viewKey, projectRoot, launcher, pagePath,
-                openRequest ? { session: openRequest.session!, sequence: openRequest.sequence! } : undefined, resume, failed) };
+                openRequest ? { session: openRequest.session!, sequence: openRequest.sequence!, issuedAt: openRequest.issuedAt } : undefined, resume, failed) };
         } catch (error) {
             return { isError: true, content: [{ type: 'text' as const, text: error instanceof Error ? error.message : String(error) }] };
         }
