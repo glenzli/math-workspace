@@ -1,7 +1,7 @@
 {
   "name": "math-workspace",
   "description": "Local workspace for mathematical writing, formal review, and project navigation",
-  "version": "0.13.0",
+  "version": "0.13.1",
   "publisher": "glenzli",
   "license": "MIT",
   "repository": {
@@ -27,7 +27,7 @@
   "overrides": {
     "brace-expansion": "5.0.12",
     "fast-uri": "3.1.4",
-    "js-yaml": "4.3.0",
+    "js-yaml": "4.3.2",
     "linkify-it": "5.0.2",
     "postcss": "8.5.18"
   },
@@ -73,6 +73,7 @@
     "@shikijs/primitive": "4.5.0",
     "@types/markdown-it": "14.1.2",
     "ignore": "7.0.14",
+    "js-yaml": "4.3.2",
     "katex": "0.16.47",
     "lucide": "0.468.0",
     "markdown-it": "14.2.0",

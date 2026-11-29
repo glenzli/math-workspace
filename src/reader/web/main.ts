@@ -91,6 +91,7 @@ interface ReaderPagePayload {
     filePath: string;
     page?: ReaderPage;
     content: string;
+    frontMatter?: import('../markdown-front-matter').MarkdownFrontMatter;
     sourceHash?: string;
     analysisPending?: boolean;
     labels: Record<string, ReaderLabel>;
@@ -1872,10 +1873,12 @@ class ReaderApplication {
         const restoreTitleFocus = this.titleNavigationHasFocus();
         if (this.toolbarPanel?.isActive('chapters')) this.toolbarPanel.close();
         this.clearSourceLocationHighlight?.();
-        const title = this.page.page?.displayHeading || this.page.page?.title || this.page.filePath;
+        const frontMatter = this.page.frontMatter;
+        const title = this.page.page?.displayHeading || frontMatter?.title || this.page.page?.title || this.page.filePath;
         const titleLabel = document.createElement('span');
         titleLabel.className = 'reader-page-title-label';
-        titleLabel.innerHTML = this.readingOnly ? this.readingMarkdown.renderInline(title) : renderFormalInline(this.markdown, title, this.renderOptions(this.page.filePath, this.page.labels));
+        if (frontMatter?.title) titleLabel.textContent = title;
+        else titleLabel.innerHTML = this.readingOnly ? this.readingMarkdown.renderInline(title) : renderFormalInline(this.markdown, title, this.renderOptions(this.page.filePath, this.page.labels));
         const documentStatus = documentStatusBadge(this.page.page, this.uiLanguage, true);
         const fileStatus = document.createElement('span'); fileStatus.className = 'reader-file-status'; fileStatus.dataset.fileStatus = this.page.filePath;
         const navigation = this.titleNavigationScope();
@@ -1914,13 +1917,14 @@ class ReaderApplication {
             labels: this.page.labels,
             pages: this.state.pages,
             language: this.state.language,
+            frontMatterEnd: frontMatter?.endOffset,
             dependencyMarkers: this.page.dependencyMarkers
         });
         this.page.formulas = rendered.formulas;
         this.disposeFigures();
         this.disposeAssets();
         this.formulaLayout?.dispose();
-        this.article.lang = this.state.language;
+        this.article.lang = frontMatter?.lang || this.state.language;
         this.article.innerHTML = rendered.html;
         this.uncommitted.bind(this.readingOnly ? undefined : { filePath: this.page.filePath, sourceHash: this.page.sourceHash, project: this.state.projectId || '', token: this.state.requestToken || '' });
         this.renderFileChangeBadges();

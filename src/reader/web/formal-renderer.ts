@@ -72,6 +72,7 @@ export interface FormalRenderOptions {
     labels: Record<string, ReaderLabel>;
     pages: ReaderPage[];
     language: 'zh' | 'en';
+    frontMatterEnd?: number;
     dependencyMarkers?: Record<string, ReaderDependencyMarker>;
 }
 
@@ -635,7 +636,7 @@ export function createReadingRenderer(): MarkdownIt {
 
 export function renderReadingDocument(markdown: MarkdownIt, source: string, options: FormalRenderOptions): RenderedFormalDocument {
     const formulas: ReaderFormula[] = [];
-    return { html: markdown.render(source, renderEnvironment(options, {}, formulas)), formulas };
+    return { html: markdown.render(maskFrontMatter(source, options.frontMatterEnd), renderEnvironment(options, {}, formulas)), formulas };
 }
 
 export function createFormalRenderer(): MarkdownIt {
@@ -670,8 +671,14 @@ function renderEnvironment(options: FormalRenderOptions, markersByLine: Record<n
     };
 }
 
+function maskFrontMatter(source: string, endOffset?: number): string {
+    if (!endOffset) return source;
+    // Only the renderer sees blank lines. Selection, source hashes and diffs use the original.
+    return source.slice(0, endOffset).replace(/[^\r\n]/g, '') + source.slice(endOffset);
+}
+
 export function renderFormalDocument(markdown: MarkdownIt, source: string, options: FormalRenderOptions): RenderedFormalDocument {
-    const prepared = prepareFormalMarkdown(source, options);
+    const prepared = prepareFormalMarkdown(maskFrontMatter(source, options.frontMatterEnd), options);
     const formulas: ReaderFormula[] = [];
     return {
         html: markdown.render(prepared.source, renderEnvironment(options, prepared.markersByLine, formulas)),

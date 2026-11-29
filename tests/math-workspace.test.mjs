@@ -5,6 +5,7 @@ import { testReaderSourceContext } from './reader-source-context.test.mjs';
 import { testReaderProjects } from './reader-projects.test.mjs';
 import { testReaderStartup } from './reader-startup.test.mjs';
 import { testReaderPlainMode } from './reader-plain-mode.test.mjs';
+import { testReaderFrontMatter } from './reader-front-matter.test.mjs';
 import { testSymbolAuditNotation } from './symbol-audit.test.mjs';
 import { testReaderUncommitted } from './reader-uncommitted.test.mjs';
 import { testReaderDocumentState } from './reader-document-state.test.mjs';
@@ -3080,6 +3081,7 @@ const tests = [
     ['Reader opt-in uncommitted manuscript markers', testReaderUncommitted],
     ['Reader foreground prose and deferred page analysis', testReaderStartup],
     ['Plain Markdown Reader and workspace capability boundaries', testReaderPlainMode],
+    ['Reader YAML front matter, titles, language and source locations', testReaderFrontMatter],
     ['Reader stable content baseline and automatic revision stage', testReaderDocumentState],
     ['Reader milestone snapshots, publication history and tag recovery', testReaderDocumentHistory],
     ['Reader published version labels and volume publication coverage', testReaderPublicationStatus],
