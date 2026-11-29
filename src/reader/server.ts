@@ -20,6 +20,7 @@ import { projectReaderDependencyMarkers } from './dependency-markers';
 import { ReaderProjectRegistry } from './projects';
 import { ReaderWorkspace, type WorkspaceSnapshot } from './workspace';
 import { PlainReaderSource } from './plain-reader';
+import { readMarkdownFrontMatter } from './markdown-front-matter';
 import { resolveReaderTarget, type ReaderOpenTarget } from './open-target';
 import { isReadingMode, readingRouteAllowed } from './mode';
 import { readDocumentState, updateDocumentState, type DocumentLifecycleUpdate } from './document-state';
@@ -120,11 +121,11 @@ function displayLabel(label: LabelData, config: any, pagesByPath: Map<string, Pa
     return number ? name + ' ' + number : name;
 }
 
-function decoratePage(page: PageData, config: any, lifecycle?: unknown): Record<string, unknown> {
+function decoratePage(page: PageData, config: any, lifecycle?: unknown, headerTitle?: string): Record<string, unknown> {
     return {
         ...page,
         ...(lifecycle ? { lifecycle } : {}),
-        displayHeading: formatPageHeading(page, config),
+        displayHeading: formatPageHeading(headerTitle ? { ...page, title: headerTitle } : page, config),
         displayReference: formatPageReference(page, config)
     };
 }
@@ -689,8 +690,9 @@ export async function startReaderServer(options: FormalReaderServerOptions): Pro
                     const filePath = url.searchParams.get('path') || '';
                     const bound = workspace, loaded = await bound.loadPage(filePath), content = loaded.documents.get(filePath)!;
                     if (workspace !== bound || projectChanging) { sendText(response, 409, 'The reading folder changed.'); return; }
+                    const page = loaded.state.pages.find((page: any) => page.filePath === filePath);
                     sendJson(response, 200, { revision: loaded.revision, filePath, content, sourceHash: documentHash(content),
-                        page: loaded.state.pages.find((page: any) => page.filePath === filePath), readingPages: loaded.state.pages,
+                        page, readingPages: loaded.state.pages, frontMatter: page?.frontMatter,
                         labels: {}, dependencyMarkers: {}, symbols: [] }); return;
                 }
                 if (url.pathname === '/api/asset') {
@@ -1019,12 +1021,14 @@ export async function startReaderServer(options: FormalReaderServerOptions): Pro
                     return;
                 }
                 const rawPage = (snapshot.state.pages || []).find((item: any) => item.filePath === filePath);
+                const frontMatter = readMarkdownFrontMatter(content);
                 const symbols = findSymbolsInMarkdown(content, snapshot.state.symbols || []).map(match => ({ ...match.symbol, index: match.index }));
                 sendJson(response, 200, stripUndefinedFields({
                     revision: snapshot.revision,
                     filePath,
-                    page: rawPage ? decoratePage(rawPage, snapshot.state.config, snapshot.state.documentState?.lifecycles?.[filePath]) : undefined,
+                    page: rawPage ? decoratePage(rawPage, snapshot.state.config, snapshot.state.documentState?.lifecycles?.[filePath], frontMatter?.title) : undefined,
                     content,
+                    frontMatter,
                     sourceHash: createHash('sha256').update(content).digest('hex'),
                     analysisPending: snapshot.state.analysisPending === true,
                     labels: labelsForContent(snapshot, [content, ...symbols.map(symbol => symbol.meaning)].join('\n')),

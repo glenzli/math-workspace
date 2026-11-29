@@ -337,6 +337,8 @@ Symbol audits run only when explicitly started. They check same-surface meanings
 
 Interface and manuscript languages are independent. The `language` field in `.math-workspace/config.json` controls manuscript labels and displayed numbering and supplies the default PDF language; publication profiles or explicit PDF options can override that default. Changing interface language or appearance does not rewrite manuscript sources or project configuration, or change these publication settings. Light and dark modes retain the semantic colors for Lean associations, warnings, errors, and dependencies.
 
+Reader accepts YAML front matter that starts with `---` on the first line and ends with `---` or `...` on its own line. Use `title` for the document title in the Reader header. Formal pages keep the configured chapter or appendix title format. Use `lang`, such as `zh-CN`, to mark the language of the article. Interface and formal labels keep their own language settings. Reader omits the YAML mapping from the article and contents while preserving the original line numbers for prose and formulas.
+
 In Settings, Source line numbers shows each locatable source block's starting line in the article gutter. It helps map rendered content back to Markdown without pretending that visual wraps are source lines or changing article layout. The view is off by default and its preference stays in the current browser.
 
 The toolbar magnifying glass opens **Search manuscript**, also available with `⌘⇧F` / `Ctrl+Shift+F`. Search covers all current project manuscripts, including exploratory drafts, with Text and formulas or Formulas only scopes. Results show the chapter, path and source lines and jump directly to the passage. Enter LaTeX, part of a formula or common symbols: `αₙ ≤ 1/n²` can find `\alpha_n \le \frac{1}{n^{2}}`. Spaces, formatting braces, subscript/superscript notation and small spelling errors receive tolerant matching. Direct and notation matches rank first; approximate results are labeled Similar formula and do not establish mathematical equivalence. Text search supports Chinese and English keywords and small English spelling errors. It reads only the bound project and does not create a disk index or change manuscripts.
@@ -1518,6 +1520,8 @@ math-workspace serve
 “设置 → 语言”提供“自动”“中文”“English”，“设置 → 外观”提供“自动”“浅色”“深色”。自动语言依次采用 Codex 或其他 MCP 宿主、浏览器提供的中文或英文，均不匹配时使用英文；自动外观优先跟随宿主，未提供时跟随系统。手动选择优先于自动检测，保存后可供下次使用；环境不支持保存时，选择仍在当前会话中生效。
 
 界面语言与书稿语言独立。`.math-workspace/config.json` 中的 `language` 控制书稿的正式标签与编号展示，并提供 PDF 的默认语言；出版方案或显式 PDF 选项可覆盖该默认值。切换界面语言与外观不改写原稿或项目配置，也不改变这些出版设置。浅色与深色模式保留 Lean 关联、警告、错误和依赖关系的语义颜色。
+
+Reader 支持稿首 YAML 元数据：从文件首行的 `---` 开始，以独占一行的 `---` 或 `...` 结束。`title` 设置当前文档的页眉标题，正式章节仍使用项目的章或附录标题格式。`lang`（如 `zh-CN`）标记正文语言，界面和正式标签语言仍使用各自的设置。有效的 YAML 映射不进入正文和目录，正文与公式保留原始源码行号。
 
 在“设置”切换源码行号，可在正文左侧显示每个可定位源码块的起始行。它用于从渲染结果回到 Markdown 位置，不把视觉换行伪装成源码行，也不改变正文排版；默认关闭，选择只保存在当前浏览器。
 

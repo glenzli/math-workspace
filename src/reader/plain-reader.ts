@@ -1,6 +1,7 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { WorkspaceSnapshot, WorkspaceChange } from './workspace';
+import { readMarkdownFrontMatter } from './markdown-front-matter';
 import { readingDirectoryFilter } from './reading-ignore';
 const nodeFs = require('node:fs');
 const MAX_DOCUMENT_BYTES = 8 * 1024 * 1024;
@@ -50,9 +51,13 @@ export class PlainReaderSource {
         if (content.includes('\0') || Buffer.byteLength(content) > MAX_DOCUMENT_BYTES) throw new Error('The selected file is not a supported Markdown document.');
         if (this.snapshot.documents.get(filePath) === content) return this.current();
         const documents = new Map(this.snapshot.documents); documents.set(filePath, content);
-        const heading = content.replace(/^[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t]*\1[ \t]*$/gm, '').split(/\r?\n/).find(line => /^ {0,3}#\s+/.test(line));
-        const title = heading?.replace(/^ {0,3}#\s+/, '').trim() || path.posix.basename(filePath, '.md');
-        const page = { filePath, title, kind: 'reading', documentMode: 'reading', displayHeading: title };
+        const frontMatter = readMarkdownFrontMatter(content);
+        let title = frontMatter?.title;
+        if (!title) {
+            const heading = content.slice(frontMatter?.endOffset).replace(/^[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t]*\1[ \t]*$/gm, '').split(/\r?\n/).find(line => /^ {0,3}#\s+/.test(line));
+            title = heading?.replace(/^ {0,3}#\s+/, '').trim() || path.posix.basename(filePath, '.md');
+        }
+        const page = { filePath, title, kind: 'reading', documentMode: 'reading', displayHeading: title, frontMatter };
         const pages = [...this.snapshot.state.pages.filter((item: any) => item.filePath !== filePath), page];
         this.snapshot = { revision: this.snapshot.revision + 1, refreshedAt: new Date().toISOString(), documents,
             state: { ...this.snapshot.state, pages } };
