@@ -9,6 +9,7 @@ import { testReaderFrontMatter } from './reader-front-matter.test.mjs';
 import { testSymbolAuditNotation } from './symbol-audit.test.mjs';
 import { testReaderUncommitted } from './reader-uncommitted.test.mjs';
 import { testReaderDocumentState } from './reader-document-state.test.mjs';
+import { testReaderDraftGroups } from './reader-draft-groups.test.mjs';
 import { testReaderDocumentHistory } from './reader-document-history.test.mjs';
 import { testReaderPublicationStatus } from './reader-publication-status.test.mjs';
 import { testReaderSearch } from './reader-search.test.mjs';
@@ -3083,6 +3084,7 @@ const tests = [
     ['Plain Markdown Reader and workspace capability boundaries', testReaderPlainMode],
     ['Reader YAML front matter, titles, language and source locations', testReaderFrontMatter],
     ['Reader stable content baseline and automatic revision stage', testReaderDocumentState],
+    ['Reader draft collection groups and filter preferences', testReaderDraftGroups],
     ['Reader milestone snapshots, publication history and tag recovery', testReaderDocumentHistory],
     ['Reader published version labels and volume publication coverage', testReaderPublicationStatus],
     ['Reader full-text and approximate formula search', testReaderSearch],

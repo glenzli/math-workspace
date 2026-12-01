@@ -200,7 +200,8 @@ a { color: inherit; }
 .reader-create-actions button:disabled { cursor: default; opacity: .5; }
 .reader-create-actions .reader-create-submit { background: var(--reader-ink-strong); color: var(--reader-surface); border-color: var(--reader-ink-strong); }
 .reader-nav-group { margin-top: 20px; }
-.reader-nav-group h2 {
+.reader-nav-draft-group { margin: 6px 0 0 12px; }
+.reader-nav-group > h2, .reader-nav-draft-group > h3 {
     display: flex;
     align-items: center;
     gap: 6px;
@@ -210,6 +211,12 @@ a { color: inherit; }
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: .06em;
+}
+.reader-nav-draft-group > h3 > span:first-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 .reader-nav-integration-summary {
     margin-left: auto;
@@ -275,7 +282,8 @@ a { color: inherit; }
     padding: 0;
     transition: background 120ms ease, box-shadow 120ms ease, color 120ms ease;
 }
-.reader-nav-group-toggle:hover { background: var(--reader-hover); box-shadow: 0 1px 5px var(--reader-shadow); color: var(--reader-ink); }
+.reader-nav-group-toggle:enabled:hover { background: var(--reader-hover); box-shadow: 0 1px 5px var(--reader-shadow); color: var(--reader-ink); }
+.reader-nav-group-toggle:disabled { cursor: default; opacity: .55; }
 .reader-nav-group-toggle:focus-visible { outline: 2px solid var(--reader-focus); outline-offset: 2px; }
 
 .reader-document-status {
