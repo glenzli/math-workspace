@@ -1,14 +1,16 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import { mergeConfig, scanFormalDocuments, shouldExcludeScanPath, sortManuscriptPages, toPosix } from '@math-workspace/core';
+import { mergeConfig, pathPatternMatches, scanFormalDocuments, shouldExcludeScanPath, sortManuscriptPages, toPosix } from '@math-workspace/core';
 import { isLeanSourcePath, scanLeanWorkspace } from '../lean/lean-index';
 import { ReadInputs } from './input-cache';
 import {
     collectionMayContainPath,
-    documentCollectionForPath,
+    documentCollections,
     documentStateRelativePath,
+    findDocumentCollection,
     isHardIgnoredDirectory,
-    readDocumentState
+    readDocumentState,
+    type DocumentCollection
 } from './document-state';
 
 const nodeFs = require('node:fs');
@@ -69,8 +71,7 @@ async function collectMarkdownFiles(rootPath: string, config: any, directory = r
  * They remain visible in the Reader while contributing no labels, hashes,
  * dependencies, Lean anchors, or audit input.
  */
-async function collectDraftMarkdownFiles(rootPath: string, config: any, directory = rootPath, files: string[] = [], budget?: SourceEventBudget, inputs?: ReadInputs): Promise<string[]> {
-    const collections = Array.isArray(config?.documents?.collections) ? config.documents.collections : [];
+async function collectDraftMarkdownFiles(rootPath: string, collections: readonly DocumentCollection[], directory = rootPath, files: string[] = [], budget?: SourceEventBudget, inputs?: ReadInputs): Promise<string[]> {
     if (!collections.length) return files;
     await inputs?.track(directory);
     const entries = await fs.readdir(directory, { withFileTypes: true });
@@ -80,13 +81,13 @@ async function collectDraftMarkdownFiles(rootPath: string, config: any, director
         const absolutePath = path.join(directory, entry.name);
         const relativePath = toPosix(path.relative(rootPath, absolutePath));
         if (entry.isDirectory()) {
-            const collectionCouldContain = collections.some((collection: any) => collectionMayContainPath(relativePath, collection));
+            const collectionCouldContain = collections.some(collection => collectionMayContainPath(relativePath, collection));
             if (collectionCouldContain) {
-                await collectDraftMarkdownFiles(rootPath, config, absolutePath, files, budget, inputs);
+                await collectDraftMarkdownFiles(rootPath, collections, absolutePath, files, budget, inputs);
             }
             continue;
         }
-        if (entry.isFile() && entry.name.toLowerCase().endsWith('.md') && documentCollectionForPath(relativePath, config)) {
+        if (entry.isFile() && entry.name.toLowerCase().endsWith('.md') && findDocumentCollection(relativePath, collections)) {
             files.push(absolutePath);
         }
     }
@@ -114,12 +115,13 @@ export async function loadWorkspaceSnapshot(rootPath: string, revision = 1, opti
     const inputs = options.inputs;
     await inputs?.track(path.join(resolvedRoot, '.math-workspace/config.json'));
     const config = await readConfig(resolvedRoot);
+    const collections = documentCollections(config);
     await Promise.all(['definitions.json', 'symbols.json', 'lean-contracts.json', 'lean-build.json', 'lean-dependency-graph.json']
         .map(file => inputs?.track(path.join(resolvedRoot, '.math-workspace', file))));
     if (options.trackDocumentState !== false) await inputs?.track(path.join(resolvedRoot, documentStateRelativePath(config)));
     const [formalFiles, draftFiles] = await Promise.all([
         collectMarkdownFiles(resolvedRoot, config, resolvedRoot, [], undefined, inputs),
-        collectDraftMarkdownFiles(resolvedRoot, config, resolvedRoot, [], undefined, inputs)
+        collectDraftMarkdownFiles(resolvedRoot, collections, resolvedRoot, [], undefined, inputs)
     ]);
     await Promise.all([...formalFiles, ...draftFiles].map(file => inputs?.track(file)));
     const formalDocuments = await Promise.all(formalFiles.map(async absolutePath => ({
@@ -139,7 +141,9 @@ export async function loadWorkspaceSnapshot(rootPath: string, revision = 1, opti
     const formalState = scanFormalDocuments(formalDocuments, config, symbols, definitions);
     formalState.pages.forEach(page => { page.documentMode = 'formal'; });
     const draftPages = draftDocuments.map((document, order) => {
-        const collection = documentCollectionForPath(document.filePath, config);
+        const collection = findDocumentCollection(document.filePath, collections);
+        const groupOrder = collection?.groups.findIndex(group => group.include.some(pattern => pathPatternMatches(document.filePath, pattern))) ?? -1;
+        const group = collection?.groups[groupOrder];
         return {
             kind: 'draft',
             filePath: document.filePath,
@@ -147,7 +151,8 @@ export async function loadWorkspaceSnapshot(rootPath: string, revision = 1, opti
             order,
             documentMode: 'draft' as const,
             documentCollectionId: collection?.id,
-            documentCollectionTitle: collection?.title
+            documentCollectionTitle: collection?.title,
+            ...(group ? { documentCollectionGroup: { id: group.id, title: group.title, order: groupOrder } } : {})
         };
     });
     formalState.pages = sortManuscriptPages([...formalState.pages, ...draftPages], 'workspace');
@@ -365,7 +370,7 @@ export class ReaderWorkspace {
         const config = this.snapshot.state.config, budget = { entries: SOURCE_EVENT_MAX_ENTRIES };
         const files = [...new Set([
             ...await collectMarkdownFiles(this.rootPath, config, directory, [], budget),
-            ...await collectDraftMarkdownFiles(this.rootPath, config, directory, [], budget)
+            ...await collectDraftMarkdownFiles(this.rootPath, documentCollections(config), directory, [], budget)
         ])];
         const current = this.current();
         const expected = [...current.documents.keys()].filter(key => key.startsWith(prefix));

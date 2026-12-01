@@ -386,7 +386,14 @@ An exploratory draft is earlier than a formal document's Initial Draft stage: it
         "id": "drafts",
         "title": "Exploratory drafts",
         "mode": "draft",
-        "include": ["draft/**"]
+        "include": ["draft/**"],
+        "groups": [
+          {
+            "id": "foundations",
+            "title": "Foundations",
+            "include": ["draft/foundations/**"]
+          }
+        ]
       }
     ]
   }
@@ -394,6 +401,8 @@ An exploratory draft is earlier than a formal document's Initial Draft stage: it
 ```
 
 `scan.exclude` keeps the directory out of the formal scan, while `documents.collections` makes its Markdown files visible in a collapsible Reader group. Drafts remain readable but do not produce formal hashes, definition or symbol indexes, dependency nodes, Lean alignment, or symbol-audit input; the corresponding tools are disabled on draft pages.
+
+The optional `groups` array defines independently collapsible subgroups in declaration order. Each entry has an `id` unique within its collection, a display `title` that defaults to the `id`, and project-relative `include` patterns. A page must match the parent collection first. It then joins the first matching subgroup. Unmatched pages such as an index sit directly under the parent. Omit `groups` for a flat list. Filtering the sidebar temporarily expands groups with matching pages. Clearing the filter restores the previous expanded and collapsed states.
 
 Formal documents use separate lifecycle metadata. They start as Initial Draft and can be changed to Revising or Stable Draft. The navigation context menu updates one document or a multi-selection; the Reader continues to display the first selected document. Successful publication creates milestones automatically; there is no manual milestone-name or recording control. Existing manual records remain readable and comparable. The header shows the published version, such as `v1.0`, and appends `+` while the current manuscript differs. Confirming stability keeps the plus; restoring the published content or publishing a new version updates it. Volume groups show Published or Partly published from publication coverage across the full group, independently of navigation filtering. Version details retain complete tags, commits, DOI and frozen-build identities. Verified publication records can be recovered; an unverified Git tag remains a read-only comparison source.
 
@@ -1570,7 +1579,14 @@ Reader 支持稿首 YAML 元数据：从文件首行的 `---` 开始，以独占
         "id": "drafts",
         "title": "探索稿",
         "mode": "draft",
-        "include": ["draft/**"]
+        "include": ["draft/**"],
+        "groups": [
+          {
+            "id": "foundations",
+            "title": "基础",
+            "include": ["draft/foundations/**"]
+          }
+        ]
       }
     ]
   }
@@ -1578,6 +1594,8 @@ Reader 支持稿首 YAML 元数据：从文件首行的 `---` 开始，以独占
 ```
 
 `scan.exclude` 让目录不进入正式扫描；`documents.collections` 让其中 Markdown 仍在 Reader 的可折叠探索稿区出现。探索稿只用于阅读，不生成 formal hash、定义或符号索引、依赖图、Lean 对齐或符号审计输入，因此相关工具在探索稿页默认禁用。
+
+可选的 `groups` 按声明顺序在父集合下显示可独立折叠的子分类。每项使用集合内唯一的 `id`、显示用的 `title`（省略时显示 `id`），以及项目根目录相对的 `include` 路径模式。页面先由父集合的 `include` 收录，再归入第一个匹配的子分类。索引等未匹配页面直接显示在父集合下。省略 `groups` 时，集合仍以平铺列表显示。侧栏筛选临时展开匹配页面所在的分组，清空筛选后恢复原来的折叠状态。
 
 正式文档使用独立的阶段元数据：默认“初稿”，可改为“修订中”或“稳定稿”。目录右键菜单支持单篇或多选批量修改；多选时 Reader 仍打开选中的第一篇。里程碑由成功发布自动生成，不再提供手工填写版本名或记录里程碑的入口；旧手工记录与快照保留供查看和对比。页眉使用短版本，例如 `v1.0`；当前稿不同于最近发布版时显示 `v1.0+`，重新确认稳定也不消除“+”，恢复发布版内容或发布新版后才更新。
 

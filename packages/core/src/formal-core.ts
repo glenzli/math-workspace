@@ -74,6 +74,7 @@ export interface PageData {
     documentMode?: 'formal' | 'draft';
     documentCollectionId?: string;
     documentCollectionTitle?: string;
+    documentCollectionGroup?: { id: string; title: string; order: number };
 }
 
 export type PageIntegrationStatus = 'managed' | 'segmented' | 'unmanaged' | 'attention';

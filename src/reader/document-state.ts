@@ -7,11 +7,15 @@ import { documentHash, documentSafePath, historyId, normalizeMilestone, saveDocu
 export type DocumentMode = 'formal' | 'draft';
 export type DocumentStage = 'draft' | 'revising' | 'stable';
 
-export interface DocumentCollection {
+interface CollectionRule {
     id: string;
     title: string;
-    mode: 'draft';
     include: string[];
+}
+
+export interface DocumentCollection extends CollectionRule {
+    mode: 'draft';
+    groups: CollectionRule[];
 }
 
 export interface DocumentCheckpoint {
@@ -127,36 +131,45 @@ function sourceHash(content: string): string {
     return createHash('sha256').update(content).digest('hex');
 }
 
-function configuredCollections(config: any): DocumentCollection[] {
-    const raw = Array.isArray(config?.documents?.collections) ? config.documents.collections : [];
+function normalizeCollectionRule(item: Record<string, unknown>, used: Set<string>): CollectionRule | undefined {
+    const id = typeof item.id === 'string' ? item.id.trim() : '';
+    const include = Array.isArray(item.include) ? item.include.map(normalizedRelativePath).filter(Boolean) : [];
+    if (!id || id.length > 80 || used.has(id) || !include.length) return undefined;
+    used.add(id);
+    const title = typeof item.title === 'string' && item.title.trim() ? item.title.trim().slice(0, 120) : id;
+    return { id, title, include: [...new Set(include)] };
+}
+
+export function documentCollections(config: any): DocumentCollection[] {
+    const raw: unknown[] = Array.isArray(config?.documents?.collections) ? config.documents.collections : [];
     const used = new Set<string>();
     const collections: DocumentCollection[] = [];
     for (const candidate of raw) {
         if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) continue;
         const item = candidate as Record<string, unknown>;
-        const id = typeof item.id === 'string' ? item.id.trim() : '';
-        const mode = item.mode;
-        const include = Array.isArray(item.include)
-            ? item.include.map(normalizedRelativePath).filter(Boolean)
-            : [];
-        if (!id || id.length > 80 || used.has(id) || mode !== 'draft' || include.length === 0) continue;
-        used.add(id);
-        const title = typeof item.title === 'string' && item.title.trim()
-            ? item.title.trim().slice(0, 120)
-            : id;
-        collections.push({ id, title, mode, include: [...new Set(include)] });
+        if (item.mode !== 'draft') continue;
+        const collection = normalizeCollectionRule(item, used);
+        if (!collection) continue;
+        const groups: CollectionRule[] = [];
+        const groupIds = new Set<string>();
+        for (const candidate of Array.isArray(item.groups) ? item.groups : []) {
+            if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) continue;
+            const group = normalizeCollectionRule(candidate, groupIds);
+            if (group) groups.push(group);
+        }
+        collections.push({ ...collection, mode: 'draft', groups });
     }
     return collections;
 }
 
-export function documentCollections(config: any): DocumentCollection[] {
-    return configuredCollections(config);
+export function findDocumentCollection(filePath: string, collections: readonly DocumentCollection[]): DocumentCollection | undefined {
+    const normalized = normalizedRelativePath(filePath);
+    if (!normalized) return undefined;
+    return collections.find(collection => collection.include.some(pattern => pathPatternMatches(normalized, pattern)));
 }
 
 export function documentCollectionForPath(filePath: string, config: any): DocumentCollection | undefined {
-    const normalized = normalizedRelativePath(filePath);
-    if (!normalized) return undefined;
-    return configuredCollections(config).find(collection => collection.include.some(pattern => pathPatternMatches(normalized, pattern)));
+    return findDocumentCollection(filePath, documentCollections(config));
 }
 
 export function documentModeForPath(filePath: string, config: any): DocumentMode {
@@ -217,8 +230,9 @@ export async function readDocumentState(rootPath: string, config: any, documents
     const { stateFile, records } = await readRecords(rootPath, config);
     const state = emptyState(stateFile);
     state.records = records;
+    const collections = documentCollections(config);
     documents.forEach((content, filePath) => {
-        const collection = documentCollectionForPath(filePath, config);
+        const collection = findDocumentCollection(filePath, collections);
         const record = collection ? undefined : records[filePath];
         const checkpoint = record?.checkpoint;
         const contentHash = sourceHash(content);

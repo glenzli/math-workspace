@@ -18,11 +18,9 @@ let viewGeneration = 0;
 let selectionGeneration = 0;
 let hostInitialized = false;
 let seedVersion = 0;
-let initialRequest: ReaderOpenRequest | undefined;
-let currentSession: string | undefined;
+let latestRequest: ReaderOpenRequest | undefined;
 const seenRequests = new Map<string, number>();
-const retiredSessions = new Set<string>();
-const opening = new Map<string, Promise<void>>();
+let opening: Promise<void> | undefined;
 const selectionWaiters = new Set<() => void>();
 let pendingProjectSelection: { root?: string } | undefined;
 export interface ReaderLaunchEvent { phase: 'opening' | 'ready' | 'error'; state?: any; message?: string }
@@ -36,8 +34,8 @@ function launchEvent(event: ReaderLaunchEvent): void {
 }
 
 async function waitForCurrentOpening(): Promise<void> {
-    while (currentSession && opening.has(currentSession)) {
-        const work = opening.get(currentSession)!;
+    while (opening) {
+        const work = opening;
         await new Promise<void>(resolve => {
             const done = () => { selectionWaiters.delete(done); resolve(); };
             selectionWaiters.add(done); void work.then(done, done);
@@ -116,26 +114,29 @@ function acceptLaunchResult(value: unknown): void {
     if (!result) return;
     const metadata = objectValue(result._meta);
     const rawRequest = objectValue(metadata?.readerOpenRequest) || objectValue(result.readerOpenRequest);
-    const openRequest = typeof rawRequest?.session === 'string' && Number.isSafeInteger(rawRequest.sequence) && Number(rawRequest.sequence) > 0
-        ? { session: rawRequest.session, sequence: Number(rawRequest.sequence) } : undefined;
+    const issuedAt = rawRequest?.issuedAt;
+    const openRequest: ReaderOpenRequest | undefined = typeof rawRequest?.session === 'string' && Number.isSafeInteger(rawRequest.sequence) && Number(rawRequest.sequence) > 0
+        ? { session: rawRequest.session, sequence: Number(rawRequest.sequence),
+            ...(typeof issuedAt === 'number' && Number.isFinite(issuedAt) && issuedAt >= 0 ? { issuedAt } : {}) } : undefined;
     const next = [metadata?.reader, objectValue(result.structuredContent)?.reader, result.reader].map(launchState).find(Boolean);
     const failed = result.isError === true || result.status === 'error';
     if (!next && !failed) return;
     if (openRequest) {
-        if (retiredSessions.has(openRequest.session) || openRequest.sequence <= (seenRequests.get(openRequest.session) || 0)) return;
+        if (openRequest.sequence <= (seenRequests.get(openRequest.session) || 0)) return;
+        if (latestRequest && latestRequest.session !== openRequest.session
+            && latestRequest.issuedAt !== undefined && openRequest.issuedAt !== undefined && openRequest.issuedAt < latestRequest.issuedAt) return;
         seenRequests.set(openRequest.session, openRequest.sequence);
     } else if (initial || initialError || hostInitialized) return; // Legacy restoration has no replay ordering.
     const text = Array.isArray(result.content) ? result.content.map(objectValue).find(item => item?.type === 'text')?.text : undefined;
     const error = failed ? new Error(typeof text === 'string' ? text : 'The selected document could not be opened.') : undefined;
+    const version = ++seedVersion;
+    latestRequest = openRequest;
     if (hostInitialized && openRequest) {
-        let work: Promise<void>;
-        work = reopenReader(next, error, openRequest).finally(() => {
-            if (opening.get(openRequest.session) === work) opening.delete(openRequest.session);
+        const work = reopenReader(next, error, openRequest, version).finally(() => {
+            if (opening === work) opening = undefined;
         });
-        opening.set(openRequest.session, work); return;
+        opening = work; return;
     }
-    seedVersion++;
-    initialRequest = openRequest;
     initialError = error;
     if (result.isError === true || result.status === 'error') {
         initial = undefined;
@@ -205,7 +206,7 @@ export async function initializeReaderHost(): Promise<void> {
         receiveSeed = () => { clearTimeout(timer); receiveSeed = undefined; resolve(); };
     });
     while (true) {
-        const version = seedVersion, selected = initial, openRequest = initialRequest;
+        const version = seedVersion, selected = initial, openRequest = latestRequest;
         if (initialError) throw initialError;
         if (!selected) throw new Error('Math Workspace launch context did not arrive.');
         const state = selectedState(selected);
@@ -214,7 +215,6 @@ export async function initializeReaderHost(): Promise<void> {
             ...(openRequest ? { openRequest } : {}) }); }
         catch (error) { if (version !== seedVersion) continue; throw error; }
         if (version !== seedVersion) continue;
-        currentSession = openRequest?.session;
         commitSelectedState(state);
         hostInitialized = true; break;
     }
@@ -236,19 +236,15 @@ function commitSelectedState(state: ReaderState): void {
     search = query.size ? '?' + query : '';
 }
 
-async function reopenReader(selected: typeof initial, error: Error | undefined, openRequest: ReaderOpenRequest): Promise<void> {
-    const current = () => !stopped && !retiredSessions.has(openRequest.session) && seenRequests.get(openRequest.session) === openRequest.sequence;
-    const known = currentSession === openRequest.session;
-    if (known) { selectionGeneration++; viewGeneration++; launchEvent({ phase: 'opening' }); }
+async function reopenReader(selected: typeof initial, error: Error | undefined, openRequest: ReaderOpenRequest, version: number): Promise<void> {
+    const current = () => !stopped && seedVersion === version;
+    selectionGeneration++; viewGeneration++; launchEvent({ phase: 'opening' });
     const state = selected ? selectedState(selected) : undefined;
     try {
         await call('reader_view', { viewKey, launcher: selected?.launcher === true,
             ...(state?.projectRoot ? { projectRoot: state.projectRoot } : {}), ...(state?.pagePath ? { pagePath: state.pagePath } : {}),
             openRequest, ...(error ? { failed: true } : {}) });
         if (!current()) return;
-        if (currentSession && currentSession !== openRequest.session) retiredSessions.add(currentSession);
-        currentSession = openRequest.session;
-        if (!known) { selectionGeneration++; viewGeneration++; launchEvent({ phase: 'opening' }); }
         if (error) throw error;
         const response = readerResponse(await call('reader_request', { viewKey, route: '/api/state' }));
         if (!response.ok) throw new Error(await response.text());
@@ -262,11 +258,6 @@ async function reopenReader(selected: typeof initial, error: Error | undefined, 
     } catch (failure) {
         if (!current()) return;
         const message = failure instanceof Error ? failure.message : String(failure);
-        if (message.includes('request expired')) {
-            retiredSessions.add(openRequest.session);
-            if (known) launchEvent({ phase: 'error', message });
-            return;
-        }
         if (message.includes('request was superseded')) return;
         // Another successful selection may have committed just before this failed attempt.
         // Reconcile the actual retained view instead of presenting stale source identity.
@@ -309,13 +300,8 @@ function isMissingView(error: unknown): boolean {
 
 async function recoverReaderView(generation: number): Promise<void> {
     if (stopped) throw new Error('Math Workspace panel is closed.');
-    while (true) {
-        if (generation !== viewGeneration) return;
-        const candidates = [...opening].filter(([session]) => !retiredSessions.has(session)).map(([, work]) => work);
-        if (!candidates.length) break;
-        if (currentSession && opening.has(currentSession)) await waitForCurrentOpening();
-        else await Promise.race(candidates);
-    }
+    if (generation !== viewGeneration) return;
+    if (opening) await waitForCurrentOpening();
     if (generation !== viewGeneration) return;
     if (!recovering) recovering = (async () => {
         const selection = selectionGeneration;
@@ -335,7 +321,7 @@ async function recoverReaderView(generation: number): Promise<void> {
 }
 
 export async function readerHostFetch(route: string, options: RequestInit = {}): Promise<Response> {
-    if (currentSession && opening.has(currentSession)) await waitForCurrentOpening();
+    if (opening) await waitForCurrentOpening();
     if (recovering) await recovering;
     const generation = viewGeneration;
     const selection = selectionGeneration;
@@ -372,7 +358,7 @@ export async function readerHostFetch(route: string, options: RequestInit = {}):
 }
 
 export function persistReaderState(value: ReaderState): void {
-    if (currentSession && opening.has(currentSession) || pendingProjectSelection && value.projectRoot !== pendingProjectSelection.root) return;
+    if (opening || pendingProjectSelection && value.projectRoot !== pendingProjectSelection.root) return;
     pendingProjectSelection = undefined;
     // Scroll can be saved before the asynchronous project context lookup finishes.
     saved = { ...saved, ...value, projectRoot: value.projectRoot ?? saved.projectRoot };

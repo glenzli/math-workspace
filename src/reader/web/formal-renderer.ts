@@ -45,6 +45,7 @@ export interface ReaderPage {
     documentMode?: 'formal' | 'draft' | 'reading';
     documentCollectionId?: string;
     documentCollectionTitle?: string;
+    documentCollectionGroup?: { id: string; title: string; order: number };
     lifecycle?: {
         mode: 'formal' | 'draft';
         stage?: 'draft' | 'revising' | 'stable';

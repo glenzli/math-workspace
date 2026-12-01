@@ -283,8 +283,8 @@ const words = {
         documentStageHint: '确认稳定稿会记住当前内容；后续修改自动显示为修订中，恢复确认时的内容则回到稳定稿。Git 提交不会自动确认稳定。',
         documentStageSaved: '已更新文档阶段',
         draftCollectionSummary: (total: number) => total + ' 篇',
-        expandDraftCollection: '展开草稿区',
-        collapseDraftCollection: '收起草稿区',
+        expandDraftCollection: (name: string) => '展开' + name,
+        collapseDraftCollection: (name: string) => '收起' + name,
         documentStageMenu: '修改状态',
         documentStageSelection: (count: number) => `已选 ${count} 篇文档`,
         documentStageBatch: (count: number) => count === 1 ? '修改文档阶段' : `修改 ${count} 篇文档阶段`,
@@ -471,8 +471,8 @@ const words = {
         documentStageHint: 'Confirming a stable draft remembers its content. Later edits show Revising; restoring the confirmed content restores Stable draft. Git commits do not confirm stability.',
         documentStageSaved: 'Document stage updated',
         draftCollectionSummary: (total: number) => String(total),
-        expandDraftCollection: 'Expand drafts',
-        collapseDraftCollection: 'Collapse drafts',
+        expandDraftCollection: (name: string) => 'Expand ' + name,
+        collapseDraftCollection: (name: string) => 'Collapse ' + name,
         documentStageMenu: 'Change stage',
         documentStageSelection: (count: number) => `${count} document${count === 1 ? '' : 's'} selected`,
         documentStageBatch: (count: number) => count === 1 ? 'Change document stage' : `Change stage for ${count} documents`,
@@ -1477,12 +1477,13 @@ class ReaderApplication {
         });
     }
 
-    private draftCollectionKey(collectionId: string): string {
-        return (this.state?.projectId || this.state?.rootName || '') + ':' + collectionId;
+    private draftCollectionKey(collectionId: string, groupId?: string): string {
+        const project = this.state?.projectId || this.state?.rootName || '';
+        return groupId === undefined ? project + ':' + collectionId : JSON.stringify([project, collectionId, groupId]);
     }
 
-    private setDraftCollectionCollapsed(collectionId: string, value: boolean): void {
-        const key = this.draftCollectionKey(collectionId);
+    private setDraftCollectionCollapsed(collectionId: string, value: boolean, groupId?: string): void {
+        const key = this.draftCollectionKey(collectionId, groupId);
         if (value) this.expandedDraftCollections.delete(key);
         else this.expandedDraftCollections.add(key);
         try {
@@ -1492,6 +1493,8 @@ class ReaderApplication {
         }
         const filter = this.root.querySelector('#reader-page-filter') as HTMLInputElement | null;
         this.renderNavigation(filter?.value || '');
+        const toggles = this.root.querySelectorAll<HTMLButtonElement>('[data-draft-collection-toggle]');
+        [...toggles].find(toggle => toggle.dataset.draftCollectionToggle === collectionId && toggle.dataset.draftGroupId === groupId)?.focus();
     }
     private pageForPath(filePath: string): ReaderPage | undefined {
         return this.state?.pages.find(page => page.filePath === filePath);
@@ -1665,36 +1668,46 @@ class ReaderApplication {
         if (!this.state) return;
         if (this.readingOnly) { this.plainNavigation?.render(query); return; }
         const normalized = normalizeQuery(query);
-        const groups: Array<{ key: string; name: string; pages: ReaderPage[] }> = [];
+        type NavigationGroup = { key: string; name: string; pages: ReaderPage[] };
+        const groups: NavigationGroup[] = [];
+        const draftCollections = new Map<string, NavigationGroup>();
+        let previousGroup: NavigationGroup | undefined;
         this.state.pages.filter(page => (
             !normalized || normalizeQuery((page.displayHeading || page.title) + ' ' + page.filePath).includes(normalized)
         )).forEach(page => {
             const book = page.bookTitle || page.bookKey || this.state?.rootName || '';
-            const groupName = page.documentMode === 'draft'
+            const isDraft = page.documentMode === 'draft';
+            const groupName = isDraft
                 ? (page.documentCollectionTitle || this.dictionary().documentStageDraft)
                 : (page.volumeTitle ? book + ' · ' + page.volumeTitle : book);
-            const key = page.documentMode === 'draft'
+            const key = isDraft
                 ? JSON.stringify(['draft', page.documentCollectionId])
                 : JSON.stringify(['formal', page.bookKey, page.volumeKey]);
-            let group = groups[groups.length - 1];
+            let group = isDraft ? draftCollections.get(key) : previousGroup;
             if (!group || group.key !== key) {
                 group = { key, name: groupName, pages: [] };
                 groups.push(group);
+                if (isDraft) draftCollections.set(key, group);
             }
             group.pages.push(page);
+            previousGroup = group;
         });
 
         const navigation = this.root.querySelector('#reader-page-nav') as HTMLElement;
         navigation.replaceChildren();
         groups.forEach(({ pages, name: groupName }) => {
+            const isDraftCollection = pages[0].documentMode === 'draft';
+            const draftCollectionId = pages[0].documentCollectionId;
+            if (isDraftCollection && draftCollectionId) {
+                navigation.append(this.renderDraftNavigationGroup(groupName, pages, draftCollectionId, Boolean(normalized)));
+                return;
+            }
             const group = document.createElement('section');
             group.className = 'reader-nav-group';
             const heading = document.createElement('h2');
             const headingText = document.createElement('span');
             headingText.innerHTML = renderFormalInline(this.markdown, groupName, this.renderOptions('', {}));
-            const isDraftCollection = pages[0]?.documentMode === 'draft';
             const integrated = pages.filter(page => pageIntegration(page).status === 'managed').length;
-            const draftCollectionId = pages[0]?.documentCollectionId;
             const summaryText = () => isDraftCollection
                 ? this.dictionary().draftCollectionSummary(pages.length)
                 : this.dictionary().integrationGroupSummary(integrated, pages.length);
@@ -1702,73 +1715,106 @@ class ReaderApplication {
             summary.className = 'reader-nav-integration-summary';
             readerText(summary, summaryText);
             readerAttribute(summary, 'title', summaryText);
-            const isCollapsed = Boolean(isDraftCollection && draftCollectionId && !normalized && !this.expandedDraftCollections.has(this.draftCollectionKey(draftCollectionId)));
-            if (isDraftCollection && draftCollectionId) {
-                const toggle = document.createElement('button');
-                toggle.type = 'button';
-                toggle.className = 'reader-nav-group-toggle' + (isCollapsed ? ' is-collapsed' : '');
-                toggle.dataset.draftCollectionToggle = draftCollectionId;
-                toggle.setAttribute('aria-expanded', String(!isCollapsed));
-                readerAttribute(toggle, 'aria-label', () => isCollapsed ? this.dictionary().expandDraftCollection : this.dictionary().collapseDraftCollection);
-                toggle.append(readerIcon(isCollapsed ? 'chevron-down' : 'chevron-up', 13));
-                heading.append(headingText, summary, toggle);
-            } else {
-                const allPages = this.state!.pages.filter(page => page.documentMode !== 'draft' && page.bookKey === pages[0]?.bookKey && page.volumeKey === pages[0]?.volumeKey);
-                const coverage = readerPublicationCoverage(allPages);
-                heading.append(headingText);
-                if (coverage.published) {
-                    const badge = document.createElement('span'); badge.className = 'reader-nav-publication';
-                    readerText(badge, () => readerPublicationCoverageText(coverage, this.uiLanguage));
-                    readerAttribute(badge, 'title', () => readerPublicationCoverageDescription(coverage, this.uiLanguage));
-                    readerAttribute(badge, 'aria-label', () => readerPublicationCoverageText(coverage, this.uiLanguage) + ' · ' + readerPublicationCoverageDescription(coverage, this.uiLanguage));
-                    heading.append(badge);
-                }
-                heading.append(summary);
+            const allPages = this.state!.pages.filter(page => page.documentMode !== 'draft' && page.bookKey === pages[0].bookKey && page.volumeKey === pages[0].volumeKey);
+            const coverage = readerPublicationCoverage(allPages);
+            heading.append(headingText);
+            if (coverage.published) {
+                const badge = document.createElement('span'); badge.className = 'reader-nav-publication';
+                readerText(badge, () => readerPublicationCoverageText(coverage, this.uiLanguage));
+                readerAttribute(badge, 'title', () => readerPublicationCoverageDescription(coverage, this.uiLanguage));
+                readerAttribute(badge, 'aria-label', () => readerPublicationCoverageText(coverage, this.uiLanguage) + ' · ' + readerPublicationCoverageDescription(coverage, this.uiLanguage));
+                heading.append(badge);
             }
+            heading.append(summary);
             group.append(heading);
-            if (isCollapsed) {
-                navigation.append(group);
-                return;
-            }
-            pages.forEach(page => {
-                const button = document.createElement('button');
-                button.type = 'button';
-                const selectedIndex = this.selectedPagePaths.indexOf(page.filePath);
-                button.className = 'reader-nav-page'
-                    + (selectedIndex >= 0 ? ' is-selected' : '')
-                    + (selectedIndex === 0 ? ' is-active' : '');
-                button.dataset.pagePath = page.filePath;
-                button.setAttribute('aria-selected', String(selectedIndex >= 0));
-                button.addEventListener('click', event => {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    this.selectNavigationPage(page.filePath, event);
-                });
-                button.addEventListener('contextmenu', event => {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    this.openNavigationContextMenuForPage(page.filePath, event.clientX, event.clientY);
-                });
-                const title = page.displayHeading || page.title;
-                const label = document.createElement('span');
-                label.className = 'reader-nav-page-label';
-                label.innerHTML = renderFormalInline(this.markdown, title, this.renderOptions(page.filePath, {}));
-                const titleGroup = document.createElement('span');
-                titleGroup.className = 'reader-nav-page-title';
-                titleGroup.append(label);
-                button.append(titleGroup);
-                const status = documentStatusBadge(page, this.uiLanguage);
-                if (status) button.append(status);
-                button.append(pageIntegrationGlyph(page, this.uiLanguage));
-                readerAttribute(button, 'aria-label', () => [title,
-                    status && words[this.uiLanguage].documentStage + (this.uiLanguage === 'en' ? ': ' : '：') + documentStatusText(page, this.uiLanguage),
-                    this.uncommitted?.fileLabel(page.filePath),
-                    pageIntegrationTooltip(page, this.uiLanguage)].filter(Boolean).join(' — '));
-                group.append(button);
-            });
+            pages.forEach(page => group.append(this.renderNavigationPage(page)));
             navigation.append(group);
         });
         this.renderFileChangeBadges();
+    }
+
+    private renderDraftNavigationGroup(name: string, pages: ReaderPage[], collectionId: string, filtering: boolean, groupId?: string): HTMLElement {
+        const isSubgroup = groupId !== undefined;
+        const section = document.createElement('section');
+        section.className = isSubgroup ? 'reader-nav-draft-group' : 'reader-nav-group';
+        const heading = document.createElement(isSubgroup ? 'h3' : 'h2');
+        const title = document.createElement('span');
+        title.innerHTML = renderFormalInline(this.markdown, name, this.renderOptions('', {}));
+        const summary = document.createElement('span');
+        summary.className = 'reader-nav-integration-summary';
+        const summaryText = () => this.dictionary().draftCollectionSummary(pages.length);
+        readerText(summary, summaryText);
+        readerAttribute(summary, 'title', summaryText);
+
+        const collapsed = !filtering && !this.expandedDraftCollections.has(this.draftCollectionKey(collectionId, groupId));
+        const toggle = document.createElement('button');
+        toggle.type = 'button';
+        toggle.className = 'reader-nav-group-toggle' + (collapsed ? ' is-collapsed' : '');
+        toggle.dataset.draftCollectionToggle = collectionId;
+        if (isSubgroup) toggle.dataset.draftGroupId = groupId;
+        toggle.disabled = filtering;
+        toggle.setAttribute('aria-expanded', String(!collapsed));
+        readerAttribute(toggle, 'aria-label', () => (collapsed ? this.dictionary().expandDraftCollection : this.dictionary().collapseDraftCollection)(name));
+        toggle.append(readerIcon(collapsed ? 'chevron-down' : 'chevron-up', 13));
+        heading.append(title, summary, toggle);
+        section.append(heading);
+        if (collapsed) return section;
+
+        const subgroups = new Map<string, { title: string; order: number; pages: ReaderPage[] }>();
+        for (const page of pages) {
+            const subgroup = isSubgroup ? undefined : page.documentCollectionGroup;
+            if (!subgroup) {
+                section.append(this.renderNavigationPage(page));
+                continue;
+            }
+            let group = subgroups.get(subgroup.id);
+            if (!group) {
+                group = { title: subgroup.title, order: subgroup.order, pages: [] };
+                subgroups.set(subgroup.id, group);
+            }
+            group.pages.push(page);
+        }
+        for (const [id, group] of [...subgroups].sort(([, left], [, right]) => left.order - right.order)) {
+            section.append(this.renderDraftNavigationGroup(group.title, group.pages, collectionId, filtering, id));
+        }
+        return section;
+    }
+
+    private renderNavigationPage(page: ReaderPage): HTMLButtonElement {
+        const button = document.createElement('button');
+        button.type = 'button';
+        const selectedIndex = this.selectedPagePaths.indexOf(page.filePath);
+        button.className = 'reader-nav-page'
+            + (selectedIndex >= 0 ? ' is-selected' : '')
+            + (selectedIndex === 0 ? ' is-active' : '');
+        button.dataset.pagePath = page.filePath;
+        button.setAttribute('aria-selected', String(selectedIndex >= 0));
+        button.addEventListener('click', event => {
+            event.preventDefault();
+            event.stopPropagation();
+            this.selectNavigationPage(page.filePath, event);
+        });
+        button.addEventListener('contextmenu', event => {
+            event.preventDefault();
+            event.stopPropagation();
+            this.openNavigationContextMenuForPage(page.filePath, event.clientX, event.clientY);
+        });
+        const title = page.displayHeading || page.title;
+        const label = document.createElement('span');
+        label.className = 'reader-nav-page-label';
+        label.innerHTML = renderFormalInline(this.markdown, title, this.renderOptions(page.filePath, {}));
+        const titleGroup = document.createElement('span');
+        titleGroup.className = 'reader-nav-page-title';
+        titleGroup.append(label);
+        button.append(titleGroup);
+        const status = documentStatusBadge(page, this.uiLanguage);
+        if (status) button.append(status);
+        button.append(pageIntegrationGlyph(page, this.uiLanguage));
+        readerAttribute(button, 'aria-label', () => [title,
+            status && words[this.uiLanguage].documentStage + (this.uiLanguage === 'en' ? ': ' : '：') + documentStatusText(page, this.uiLanguage),
+            this.uncommitted?.fileLabel(page.filePath),
+            pageIntegrationTooltip(page, this.uiLanguage)].filter(Boolean).join(' — '));
+        return button;
     }
 
     private renderFileChangeBadges(): void {
@@ -2612,10 +2658,12 @@ class ReaderApplication {
             if (!target) return;
             if (target.closest('[data-reading-only]')) { void this.chooseProject('/api/reading/only'); return; }
             const projectPicker = target.closest<HTMLElement>('[data-project-picker]');
-            const draftCollectionToggle = target.closest<HTMLElement>('[data-draft-collection-toggle]');
+            const draftCollectionToggle = target.closest<HTMLButtonElement>('[data-draft-collection-toggle]');
             if (draftCollectionToggle?.dataset.draftCollectionToggle) {
-                const collectionId = draftCollectionToggle.dataset.draftCollectionToggle;
-                this.setDraftCollectionCollapsed(collectionId, draftCollectionToggle.getAttribute('aria-expanded') !== 'false');
+                if (!draftCollectionToggle.disabled) {
+                    const { draftCollectionToggle: collectionId, draftGroupId } = draftCollectionToggle.dataset;
+                    this.setDraftCollectionCollapsed(collectionId, draftCollectionToggle.getAttribute('aria-expanded') !== 'false', draftGroupId);
+                }
                 return;
             }
             if (projectPicker) {
