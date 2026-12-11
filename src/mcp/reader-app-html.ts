@@ -11,10 +11,7 @@ export async function readerAppHtml(): Promise<string> {
     if (!stylesheet || !script) throw new Error('Build the Math Workspace Reader before opening the plugin.');
     let css = await fs.readFile(path.join(root, stylesheet[1]), 'utf8');
     // One modern font format keeps the resource small; the standalone Reader keeps all formats.
-    css = css.replace(/src:([^;}]+);/g, (declaration, sources: string) => {
-        const woff2 = sources.match(/url\(([^)]+\.woff2)\)\s*format\(["']?woff2["']?\)/);
-        return woff2 ? 'src:' + woff2[0] + ';' : declaration;
-    });
+    css = css.replace(/src:(url\([^)]+\)\s*format\(["']?woff2["']?\))(?:,\s*url\([^)]+\)\s*format\([^)]+\))+/g, 'src:$1');
     const fonts = [...new Set([...css.matchAll(/url\(([^)]+\.woff2)\)/g)].map(match => match[1]))];
     for (const font of fonts) {
         const bytes = await fs.readFile(path.join(root, 'assets', font.replace(/^["']|["']$/g, '')));

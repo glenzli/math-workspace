@@ -76,6 +76,7 @@ Inline $\alpha^2+\beta^2=1$ and \(x+y\).
         assert.equal(rendered.formulas.length,3);assert(rendered.formulas.some(formula=>formula.latex.includes('pmatrix')));
         assert.match(rendered.html,/>7\.3 Reading mathematics</);assert.match(rendered.html,/#h-1111111111111111/);assert.match(rendered.html,/@h-2222222222222222/);
         assert.doesNotMatch(rendered.html,/class="formal-anchor|data-reader-lean-anchor|<script>/);assert.match(rendered.html,/data-reader-page="nested\/next.md"/);assert.match(rendered.html,/data-source-start-line/);
+        testMarkdownAnchors(renderer);
 
         h=await readerToolbarHarness({renderer});h.setRequestHandler((route,init)=>get(route,init?.headers));h.app.readingMarkdown=plain;h.app.markdown=renderer.createFormalRenderer();h.app.currentPath='notes.md';
         h.app.applyState({...state,language:'en'});h.app.page=page;h.app.renderArticle();h.app.updateDraftToolbarAvailability();
@@ -87,14 +88,14 @@ Inline $\alpha^2+\beta^2=1$ and \(x+y\).
         h.app.applyState({...state,mode:'workspace'});assert.equal(h.find('#reader-lean-review').hidden,false);assert.equal(h.find('[data-tool-menu="edition"]').hidden,false);
 
         io.readFile=originals.readFile;io.readdir=originals.readdir;child.spawn=originals.spawn;
-        const invalid=temporary+'/broken';await fs.mkdir(invalid+'/.math-workspace',{recursive:true});await fs.writeFile(invalid+'/.math-workspace/config.json','{broken');await fs.writeFile(invalid+'/README.md','# Recovery\n');
+        const invalid=temporary+'/broken';await fs.mkdir(invalid+'/.math-workspace',{recursive:true});await fs.writeFile(invalid+'/.math-workspace/config.json','{broken');await fs.writeFile(invalid+'/guide.md','# Recovery\n');
         const target=await resolveReaderTarget(invalid);assert.equal(target.mode,'workspace');assert(target.configurationError);
-        const broken=await startReaderServer({rootPath:invalid,staticRoot:repo+'/out/reader',recentProjectsPath:temporary+'/broken-recent.json',locationRegistryPath:temporary+'/broken-instances.json'});servers.push(broken);
+        const broken=await startReaderServer({rootPath:invalid+'/guide.md',staticRoot:repo+'/out/reader',recentProjectsPath:temporary+'/broken-recent.json',locationRegistryPath:temporary+'/broken-instances.json'});servers.push(broken);
         const problem=await(await fetch(broken.url+'/api/state')).json();assert.equal(problem.available,false);assert(problem.configurationError);
         assert.equal((await fetch(broken.url+'/api/reading/only',{method:'POST'})).status,403);
         const fallback=await(await fetch(broken.url+'/api/reading/only',{method:'POST',headers:{'x-math-workspace-token':problem.requestToken}})).json();
-        assert.equal(fallback.mode,'reading');assert.equal(fallback.available,true);assert.equal(await fs.readFile(invalid+'/.math-workspace/config.json','utf8'),'{broken');
-        await fs.writeFile(invalid+'/.math-workspace/config.json','{}');assert.equal((await resolveReaderTarget(invalid+'/README.md')).mode,'workspace');
+        assert.equal(fallback.mode,'reading');assert.equal(fallback.available,true);assert.equal(fallback.initialPagePath,'guide.md');
+        assert.equal(await fs.readFile(invalid+'/.math-workspace/config.json','utf8'),'{broken');
         console.log('Plain Reader: lazy single-file reads, unchanged Markdown/math, scoped browsing/search/assets, project-route rejection, retained workspace controls and explicit broken-config fallback passed.');
     }finally{
         io.readFile=originals.readFile;io.readdir=originals.readdir;child.spawn=originals.spawn;
@@ -102,6 +103,38 @@ Inline $\alpha^2+\beta^2=1$ and \(x+y\).
         for(const server of servers)await server.close();await fs.rm(temporary,{recursive:true,force:true});
     }
 }
+
+function testMarkdownAnchors(renderer) {
+    const remoteImage = 'https://raw.githubusercontent.com/glenzli/math-workspace/main/media/readme/banner.jpg';
+    const source = [
+        '[中文](#zh-cn) · <a href="#en">English &amp; notes</a>',
+        '<a id="zh-cn"></a>',
+        "<a name='en'></a>",
+        '<a id="章节" href="nested/next.md#小节" title="Read more">Next section</a>',
+        '<a href="https://example.org/">External link</a>',
+        `![Banner](${remoteImage})`,
+        '`<a id="code"></a>`',
+        '<a href="javascript:void(0)">Unsupported URL</a>',
+        '<a id="unsupported" onclick="">Unsupported attribute</a>'
+    ].join('\n\n');
+    const options = { currentFilePath: 'notes.md', labels: {}, pages: [], language: 'en' };
+    for (const [create, render] of [[renderer.createReadingRenderer, renderer.renderReadingDocument],
+        [renderer.createFormalRenderer, renderer.renderFormalDocument]]) {
+        const { html } = render(create(), source, options);
+        assert.match(html, /href="#zh-cn" data-reader-page="notes\.md">中文/);
+        assert.match(html, /href="#en" data-reader-page="notes\.md">English &amp; notes/);
+        assert.match(html, /<span id="reader-fragment-zh-cn"><\/span>/);
+        assert.match(html, /<span id="reader-fragment-en"><\/span>/);
+        assert.ok(html.includes(`id="reader-fragment-章节" href="?path=nested%2Fnext.md#${encodeURIComponent('小节')}"`));
+        assert.match(html, /href="https:\/\/example\.org\/">External link/);
+        assert.ok(html.includes(`src="${remoteImage}" alt="Banner" referrerpolicy="no-referrer"`));
+        assert.match(html, /<code>&lt;a id=&quot;code&quot;&gt;&lt;\/a&gt;<\/code>/);
+        assert.doesNotMatch(html, /<a href="javascript:|<a id="unsupported"|id="reader-fragment-code"/);
+        assert.match(html, /&lt;a href=&quot;javascript:void\(0\)&quot;&gt;/);
+        assert.match(html, /&lt;a id=&quot;unsupported&quot; onclick=&quot;&quot;&gt;/);
+    }
+}
+
 async function testReadingFileProjects({resolveReaderTarget,startReaderServer,renderer,temporary,servers}){
     const root=temporary+'/repository',selected=root+'/docs/README.md';
     for(const directory of ['.git','docs/images','protocol','资料'])await fs.mkdir(root+'/'+directory,{recursive:true});
@@ -138,10 +171,29 @@ async function testReadingFileProjects({resolveReaderTarget,startReaderServer,re
     assert.equal((await resolveReaderTarget(root+'/invalid/notes.md')).rootPath,root,'An arbitrary .git file does not create a project.');
     await fs.mkdir(root+'/linked');await fs.symlink(root+'/.git',root+'/linked/.git');await fs.writeFile(root+'/linked/notes.md','# Linked marker\n');
     assert.equal((await resolveReaderTarget(root+'/linked/notes.md')).rootPath,root,'Git marker symlinks do not widen the selected project.');
-    await fs.mkdir(root+'/.math-workspace');await fs.writeFile(root+'/.math-workspace/config.json','{}');
-    assert.equal((await resolveReaderTarget(root+'/nested/notes.md')).mode,'workspace');
-    assert.equal((await resolveReaderTarget(root+'/nested/notes.md')).rootPath,root,'Configured workspaces retain priority.');
-    assert.equal((await resolveReaderTarget(selected,true)).mode,'reading');
+    for (const directory of ['.math-workspace','book','draft','docs/private-notes']) await fs.mkdir(root+'/'+directory);
+    await fs.writeFile(root+'/.math-workspace/config.json',JSON.stringify({
+        scan:{exclude:['draft/**','docs/private-*']},
+        documents:{collections:[{id:'drafts',mode:'draft',include:['draft/**']}]}
+    }));
+    const paths = ['book/01-start.md','book/02-selected.md','draft/idea.md','docs/private-notes/01-excluded.md'];
+    for (const file of paths) await fs.writeFile(root+'/'+file,'# '+file+'\n');
+    assert.equal((await resolveReaderTarget(root+'/nested/notes.md')).rootPath,root,'Configured roots retain priority over a nested Git marker.');
+    assert.equal((await resolveReaderTarget(root)).mode,'workspace');
+    const options={staticRoot:repo+'/out/reader',recentProjectsPath:temporary+'/configured-recent.json',locationRegistryPath:temporary+'/configured-instances.json'};
+    for (const [file, mode] of [['docs/README.md','reading'],[paths[1],'workspace'],[paths[2],'workspace'],[paths[3],'reading']]) {
+        const resolved = await resolveReaderTarget(root+'/'+file);
+        assert.equal(resolved.mode, mode, file);
+        const reader = await startReaderServer({...options,rootPath:root,initialPagePath:file});servers.push(reader);
+        const state = await (await fetch(reader.url+'/api/state')).json();
+        assert.equal(state.mode, mode, file);
+        assert.equal(state.initialPagePath, file);
+        const page = await (await fetch(reader.url+'/api/page?path='+encodeURIComponent(file))).json();
+        assert.equal(page.page.filePath,file);
+        if (mode==='reading') assert.deepEqual(state.pages.map(page=>page.filePath),[file]);
+        if (file===paths[2]) assert.equal(page.page.documentMode,'draft');
+    }
+    assert.equal((await resolveReaderTarget(root+'/'+paths[1],true)).mode,'reading');
     assert.equal(await fs.readFile(selected,'utf8'),content);
 }
 export async function testReadingDirectoryFiltering(){

@@ -38,15 +38,12 @@ class ReaderServerRegistry {
     async open(projectRoot?: string, pagePath?: string): Promise<ReaderLaunch> {
         const requestedRoot = projectRoot || this.options.rootPath;
         if (!requestedRoot) return this.openLauncher();
-        const target = await resolveReaderTarget(path.resolve(requestedRoot));
-        const rootPath = target.rootPath;
-        const page = normalizePagePath(pagePath || target.pagePath);
-
-
-        const key = `project:${rootPath}`;
+        const target = await resolveReaderTarget(requestedRoot, false, normalizePagePath(pagePath));
+        const { rootPath, pagePath: page } = target;
+        const key = JSON.stringify([rootPath, target.mode, !!page, target.configurationError && page]);
         let reader = this.servers.get(key);
         if (!reader) {
-            reader = await startReaderServer({ rootPath, initialPagePath: page, port: this.options.port || 0 });
+            reader = await startReaderServer({ rootPath, initialPagePath: page, port: this.servers.size ? 0 : this.options.port || 0 });
             this.servers.set(key, reader);
         }
         const url = page ? `${reader.url}/?path=${encodeURIComponent(page)}` : reader.url;
@@ -63,7 +60,7 @@ class ReaderServerRegistry {
         const key = 'launcher';
         let reader = this.servers.get(key);
         if (!reader) {
-            reader = await startReaderServer({ port: this.options.port || 0 });
+            reader = await startReaderServer({ port: this.servers.size ? 0 : this.options.port || 0 });
             this.servers.set(key, reader);
         }
         return { url: reader.url };
@@ -174,7 +171,7 @@ export async function runReaderMcpServer(options: ReaderMcpServerOptions = {}): 
 
     server.registerTool('open', {
         title: 'Open Math Workspace',
-        description: 'Open a local Markdown file or folder, with workspace tools for configured projects and reading mode otherwise.',
+        description: 'Open the selected local Markdown file or folder. Files outside the project page list use reading mode.',
         inputSchema: {
             projectRoot: z.string().optional().describe('Explicit local file or folder. Otherwise use the current conversation directory; without context, open the chooser.'),
             pagePath: z.string().optional().describe('Project-relative Markdown path to open, such as book/01-foundations.md.')

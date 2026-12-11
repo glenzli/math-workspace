@@ -55,6 +55,8 @@ npx math-workspace finish path/to/chapter.md
 
 Reader 提供书、卷、章节导航，当前页目录，定义与符号查询，以及从引用回到原文的定位。正文中的编号由当前结构生成，稳定标识负责让文件重排后的引用仍然指向原对象。
 
+在 Codex 里选中 Markdown 文件，或运行 `math-workspace open README.md`，Reader 会打开所选文件。已收录的正文和草稿在工作区中打开。README 等未收录的文件以阅读模式打开，保留数学排版和本地图片。
+
 ![Reader 中的书卷导航、数学正文与 Lean 标记](https://raw.githubusercontent.com/glenzli/math-workspace/main/media/readme/reader-overview.jpg)
 
 “显示”菜单可选择中文、英文界面和浅色、深色外观，也可自动跟随 Codex 或浏览器。界面语言与书稿语言独立，不改变书稿编号或 PDF 的语言。
@@ -66,6 +68,14 @@ Reader 提供书、卷、章节导航，当前页目录，定义与符号查询�
 - **习题与解答**：习题按章独立编号，提示与解答默认折叠；题目和跨文件解答支持双向跳转，导出保留完整内容。语法见[习题与解答](docs/usage.md#习题与解答)。
 - **交互图**：Reader 可在原位显示项目内的自包含 HTML 图，保留静态图切换与加载失败回退；Markdown 和 PDF 导出使用配套静态图片。
 - **创作阶段**：初稿、修订中、稳定稿使用统一图标；可记录里程碑和其后的内容变化。
+
+### 审阅修订与查阅来源
+
+在 Git 项目中打开 **审阅 → 近期修订**，可按固定基准高亮已提交和工作区中的改动。Reader 默认从最近一周选取起点，并按项目记住基准。提交后或重开 Reader 仍可继续同一轮审阅，按命题对照旧稿，查看陈述、证明和直接引用。审完一轮后，可选择「当前提交」开始下一轮。
+
+在探索稿中选中文本并点击「记为出处」，再到正文的 **查阅 → 来源与例证** 选择对应的正式对象。草稿和正文两端都能查看记录和原始摘录。摘录匹配提交中的文本时，记录也会显示 Git 提交号。
+
+同一面板会读出例与反例中的显式 `@h-…` 引用。可以从命题找到例证，也可以从例证跳回它引用的对象，并展开查看引用原文。
 
 ### 正文与 Lean 对照
 
@@ -218,6 +228,8 @@ npx math-workspace finish path/to/chapter.md
 
 The Reader provides book, volume, and chapter navigation, a page outline, definition and symbol lookup, and links back to referenced source. Reader-facing numbers follow the current structure; stable identifiers keep references attached to their objects when files move.
 
+Select a Markdown file in Codex or run `math-workspace open README.md` to open that file. Listed manuscript and draft pages open in their workspace. Other files, including a project's README, open in reading mode with math typesetting and local images.
+
 ![Book and volume navigation, mathematical prose, and Lean anchors in the Reader](https://raw.githubusercontent.com/glenzli/math-workspace/main/media/readme/reader-overview.jpg)
 
 The **Display** menu offers Chinese or English interface text and light or dark appearance, with an automatic option that follows Codex or the browser. Interface and manuscript languages are independent; changing the interface does not change manuscript numbering or the PDF language.
@@ -229,6 +241,14 @@ Proposition relationship graphs show upstream and downstream relationships from 
 - **Exercises and solutions**: exercises have their own per-chapter numbering. Hints and solutions are collapsed by default; questions and cross-file solutions link in both directions. Exports retain the full content. See [Exercises and Solutions](docs/usage.md#exercises-and-solutions).
 - **Interactive figures**: the Reader displays self-contained local HTML figures in place, with a static-image switch and fallback if loading fails. Markdown and PDF exports use the accompanying static images.
 - **Document stages**: Initial Draft, Revising, and Stable Draft use shared icons. Record milestones and see when content has changed since a checkpoint.
+
+### Review revisions and trace sources
+
+In a Git project, open **Review → Recent revisions** to highlight committed and working-tree changes against a fixed baseline. On first use, the Reader picks a starting point for the past week and remembers it for that project. Continue the same review after committing or reopening the Reader. Compare previous text, see which statements or proofs changed, and follow direct references. Choose **Current commit** to start the next round.
+
+Select text in an exploratory draft and choose **Use as source**. Then open **Reference → Sources and examples** on the manuscript page and choose the corresponding formal object. Open the record and its original excerpt from either page. When the excerpt matches the committed text, the record shows the Git commit.
+
+The same panel follows explicit `@h-…` references in examples and counterexamples. Jump from a proposition to its examples or from an example to the objects it cites, and open the passage where the reference appears.
 
 ### Compare prose with Lean
 

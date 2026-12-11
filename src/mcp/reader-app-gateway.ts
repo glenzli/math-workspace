@@ -1,11 +1,9 @@
-import * as path from 'node:path';
 import { startReaderServer, type FormalReaderServer } from '../reader/server';
 import { resolveReaderTarget } from '../reader/open-target';
 import type { ReaderOpenRequest } from '../reader/open-request';
 
 const { randomUUID } = require('node:crypto');
 const { performance } = require('node:perf_hooks');
-const fs = require('node:fs/promises');
 
 const { fetch, AbortController, TextDecoder } = globalThis as any;
 
@@ -44,7 +42,7 @@ export class ReaderAppGateway {
     }
 
     async open(key: string, projectRoot?: string, launcher = false, pagePath?: string,
-        request?: ReaderOpenRequest, resume = false, failed = false): Promise<{ ready: boolean }> {
+        request?: ReaderOpenRequest, resume = false, failed = false, restoredPage = false): Promise<{ ready: boolean }> {
         if (this.closed) throw new Error('Math Workspace panel is closed.');
         if (!/^[a-f0-9]{32}$/.test(key)) throw new Error('Invalid Reader view identity.');
         if (this.closedViews.has(key)) throw new Error('Math Workspace panel is closed.');
@@ -52,7 +50,7 @@ export class ReaderAppGateway {
         if (request && (!Number.isSafeInteger(request.sequence) || request.sequence < 1
             || request.session === this.session && request.sequence > this.launchSequence)) throw new Error('Invalid Reader opening request.');
         const previous = this.attempts.get(key);
-        const target = JSON.stringify([projectRoot || '', launcher, pagePath || '', failed]);
+        const target = JSON.stringify([projectRoot || '', launcher, pagePath || '', failed, restoredPage]);
         if (request && previous?.request) {
             const last = previous.request;
             const sameSession = request.session === last.session;
@@ -74,7 +72,7 @@ export class ReaderAppGateway {
         const attempt: OpenAttempt = { generation: (previous?.generation || 0) + 1, request, target };
         this.attempts.set(key, attempt);
         if (failed) { attempt.pending = Promise.resolve({ ready: false }); return attempt.pending; }
-        const pending = this.replace(key, attempt, projectRoot, launcher, pagePath);
+        const pending = this.replace(key, attempt, projectRoot, launcher, pagePath, restoredPage);
         attempt.pending = pending;
         if (!this.creating.has(key)) this.creating.set(key, new Set());
         this.creating.get(key)!.add(pending);
@@ -85,30 +83,18 @@ export class ReaderAppGateway {
         }
     }
 
-    private async replace(key: string, attempt: OpenAttempt, projectRoot?: string, launcher = false, pagePath?: string): Promise<{ ready: true }> {
+    private async replace(key: string, attempt: OpenAttempt, projectRoot: string | undefined, launcher: boolean,
+        pagePath: string | undefined, restoredPage: boolean): Promise<{ ready: true }> {
         const requested = projectRoot || (launcher ? undefined : this.defaultRoot);
-        const target = requested ? await resolveReaderTarget(path.resolve(requested)) : undefined;
-        if (pagePath) {
-            if (!target || path.isAbsolute(pagePath) || pagePath.includes('\\') || path.extname(pagePath).toLowerCase() !== '.md') throw new Error('Choose a Markdown page inside the selected folder.');
-            const page = await fs.realpath(path.resolve(target.rootPath, pagePath));
-            const relative = path.relative(target.rootPath, page);
-            if (!relative || relative.startsWith('..' + path.sep) || relative === '..' || path.isAbsolute(relative)
-                || !(await fs.stat(page)).isFile()) throw new Error('Choose a Markdown page inside the selected folder.');
-        }
-        const reader = await this.startReader({ rootPath: target?.rootPath, initialPagePath: pagePath || target?.pagePath });
+        if (pagePath && !requested) throw new Error('Choose a Markdown page inside the selected folder.');
+        let target = requested ? await resolveReaderTarget(requested, false, restoredPage ? undefined : pagePath) : undefined;
+        // A remembered file is used for navigation without overriding an explicit project open.
+        if (restoredPage && pagePath && target?.mode === 'reading') target = await resolveReaderTarget(target.rootPath, false, pagePath);
+        const reader = await this.startReader({ rootPath: target?.rootPath, initialPagePath: target?.pagePath });
         if (this.closed || this.attempts.get(key) !== attempt) {
             await reader.close(); throw new Error('Reader opening request was superseded.');
         }
-        const selectedPage = pagePath || target?.pagePath;
-        if (selectedPage && !target?.configurationError) {
-            try {
-                const response = await fetch(reader.url + '/api/page?path=' + encodeURIComponent(selectedPage));
-                if (!response.ok) throw new Error('The selected Markdown page is unavailable in this Reader.');
-                await response.body?.cancel();
-            } catch (error) { await reader.close(); throw error; }
-        }
-        if (this.closed || this.attempts.get(key) !== attempt) { await reader.close(); throw new Error('Reader opening request was superseded.'); }
-        const view: ReaderView = { reader, openedRoot: reader.rootPath, pagePath: selectedPage, abort: new AbortController(), events: [], sequence: 0, listeners: new Set() };
+        const view: ReaderView = { reader, openedRoot: reader.rootPath, pagePath: target?.pagePath, abort: new AbortController(), events: [], sequence: 0, listeners: new Set() };
         const previous = this.views.get(key);
         this.views.set(key, view);
         void this.watch(view);

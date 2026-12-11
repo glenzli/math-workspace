@@ -210,7 +210,7 @@ export async function initializeReaderHost(): Promise<void> {
         if (initialError) throw initialError;
         if (!selected) throw new Error('Math Workspace launch context did not arrive.');
         const state = selectedState(selected);
-        try { await call('reader_view', { viewKey, launcher: selected.launcher === true,
+        try { await call('reader_view', { viewKey, launcher: selected.launcher === true, restoredPage,
             ...(state.projectRoot ? { projectRoot: state.projectRoot } : {}), ...(state.pagePath ? { pagePath: state.pagePath } : {}),
             ...(openRequest ? { openRequest } : {}) }); }
         catch (error) { if (version !== seedVersion) continue; throw error; }
@@ -241,7 +241,7 @@ async function reopenReader(selected: typeof initial, error: Error | undefined, 
     selectionGeneration++; viewGeneration++; launchEvent({ phase: 'opening' });
     const state = selected ? selectedState(selected) : undefined;
     try {
-        await call('reader_view', { viewKey, launcher: selected?.launcher === true,
+        await call('reader_view', { viewKey, launcher: selected?.launcher === true, restoredPage,
             ...(state?.projectRoot ? { projectRoot: state.projectRoot } : {}), ...(state?.pagePath ? { pagePath: state.pagePath } : {}),
             openRequest, ...(error ? { failed: true } : {}) });
         if (!current()) return;

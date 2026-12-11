@@ -2,6 +2,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { resolveReaderTarget } from '../reader/open-target';
 import { dispatchReaderLocation, type ReaderLocationDispatch, type ReaderSourceLocation } from '../reader/location-bridge';
+import type { ReaderMode } from '../reader/mode';
 
 const os = require('node:os');
 const { spawn } = require('node:child_process');
@@ -151,8 +152,9 @@ function delay(milliseconds: number): Promise<void> {
 async function startReaderAndLocate(
     cliPath: string,
     rootPath: string,
+    mode: ReaderMode,
     location: ReaderSourceLocation,
-    inputPath = rootPath
+    inputPath: string
 ): Promise<ReaderLocationDispatch> {
     const child = spawn(process.execPath, [cliPath, 'serve', inputPath, '--port', '0'], {
         cwd: rootPath,
@@ -172,7 +174,7 @@ async function startReaderAndLocate(
             if (exitCode !== undefined) {
                 throw new Error(`Math Workspace exited before startup with status ${exitCode ?? 'signal'}.`);
             }
-            const dispatch = await dispatchReaderLocation(rootPath, location);
+            const dispatch = await dispatchReaderLocation(rootPath, location, undefined, mode);
             if (dispatch) return dispatch;
             await delay(80);
         }
@@ -202,9 +204,8 @@ async function openInput(rawInput: string, cliPath: string): Promise<void> {
     } catch (_error) {
         throw new Error('The selected Markdown file does not exist.');
     }
-    const { rootPath } = await resolveReaderTarget(canonicalPath);
-    const filePath = path.relative(rootPath, canonicalPath).replaceAll(path.sep, '/');
-    if (!filePath || filePath.startsWith('../') || path.isAbsolute(filePath)) {
+    const { rootPath, mode, pagePath: filePath } = await resolveReaderTarget(canonicalPath);
+    if (!filePath) {
         throw new Error('The selected file is outside its Math Workspace project.');
     }
     const location: ReaderSourceLocation = {
@@ -212,13 +213,13 @@ async function openInput(rawInput: string, cliPath: string): Promise<void> {
         line: integerLocation(input.location?.line),
         column: integerLocation(input.location?.column)
     };
-    const existing = await dispatchReaderLocation(rootPath, location);
+    const existing = await dispatchReaderLocation(rootPath, location, undefined, mode);
     if (existing) {
         if (existing.delivered === 0) openExternal(existing.url);
         console.log(`${existing.delivered > 0 ? 'Located in' : 'Opened'} Math Workspace: ${existing.url}`);
         return;
     }
-    const started = await startReaderAndLocate(cliPath, rootPath, location, canonicalPath);
+    const started = await startReaderAndLocate(cliPath, rootPath, mode, location, canonicalPath);
     if (started.delivered === 0) openExternal(started.url);
     console.log(`${started.delivered > 0 ? 'Located in' : 'Opened'} Math Workspace: ${started.url}`);
 }

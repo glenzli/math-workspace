@@ -29,7 +29,7 @@ export class ReaderChangeNavigation {
         this.update();
     }
     private t(zh: string, en: string): string { return this.host.context()?.language === 'zh' ? zh : en; }
-    private contextIdentity(): string { const context = this.host.context(); return JSON.stringify([context?.project, context?.token, context?.filePath, context?.sourceHash, context?.commit]); }
+    private contextIdentity(): string { const context = this.host.context(); return JSON.stringify([context?.project, context?.token, context?.filePath, context?.sourceHash, context?.commit, context?.reviewBase]); }
     update(): void {
         const identity = this.contextIdentity();
         if (identity !== this.identity) { this.identity = identity; this.active?.classList.remove('is-current-change'); this.active = undefined; this.closePreview(false); }
@@ -57,6 +57,12 @@ export class ReaderChangeNavigation {
     async openComparison(location: ReaderReferenceLocation, trigger: HTMLElement): Promise<void> {
         const target = this.comparisonTarget(location); if (!target) return;
         this.select(target); await this.preview.open(target, trigger);
+    }
+    async compareFirstChange(trigger: HTMLElement): Promise<void> {
+        const target = this.host.targets()[0]; if (!target) return;
+        this.host.reveal(target); this.select(target);
+        target.scrollIntoView({ block: 'center' });
+        await this.preview.open(target, trigger);
     }
     private move(direction: -1 | 1): void {
         const targets = this.host.targets(); if (!targets.length) return;

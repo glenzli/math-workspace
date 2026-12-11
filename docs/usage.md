@@ -310,7 +310,7 @@ The normal Reader entry is:
 math-workspace open /path/to/project
 ```
 
-You can run `open` from any subdirectory of an initialized project. You can also open a Markdown file directly. Without project configuration, the file or current folder opens in reading mode. The lower-level `serve` command remains available for scripts that need explicit launch behavior:
+You can run `open` from any subdirectory of an initialized project or open a Markdown file directly. With no path, `open` uses the current folder. Listed manuscript and draft pages open in the workspace. Other Markdown files, including a project's README, open in reading mode. The lower-level `serve` command remains available for scripts that need explicit launch behavior:
 
 ```bash
 math-workspace serve
@@ -365,7 +365,7 @@ The former VS Code preview is archived and unsupported. Project reading and inte
 
 ### Plain Reading Mode
 
-Explicitly open a local Markdown file with Math Workspace or `math-workspace open /path/to/notes.md`. Without project configuration, the header shows Reading mode. Original titles, numbering, references and Markdown semantics remain intact. Math formulas, contents, current-document text/formula search, copying, font size and appearance are available.
+Open a local Markdown file from the Math Workspace file menu or with `math-workspace open /path/to/notes.md`. Files outside a configured project's page list open with Reading mode shown in the header. The Reader preserves original titles, numbering, references, and Markdown formatting. It supports math formulas, contents, text and formula search within the document, copying, font size, and appearance settings.
 
 Opening a file reads only that document. Browse folder lists one directory level on demand; clicking a Markdown file loads its source. Local images and document links stay within the selected folder; symlinks and path traversal cannot expose external files. Only open documents are watched. Lean, audits, Git diffs and publication jobs are not started.
 
@@ -540,7 +540,7 @@ The read-only MCP tool `read_archives` supports paginated `list`, `history`, and
 
 ### Codex File Opening and Navigation
 
-After enabling the plugin and restarting Codex, choose Math Workspace from a Markdown file's context menu or the preview's viewer menu. The native Reader opens beside the current conversation without launching an external browser. Unconfigured files use reading mode; configured projects retain their workspace tools. The user may explicitly save a preferred viewer.
+After enabling the plugin and restarting Codex, choose Math Workspace from a Markdown file's context menu or the preview's viewer menu. The native Reader opens the selected file beside the current conversation. Listed manuscript and draft pages use workspace tools. A project's README and other unlisted Markdown files open in reading mode in the same panel. You can save Math Workspace as your preferred viewer.
 
 The older custom handler is a separate browser integration. Remove it if previously installed to avoid duplicate menu entries:
 
@@ -1504,7 +1504,7 @@ Math Workspace 是 `math-workspace` 引擎之上的本地工作区界面。日�
 math-workspace open /path/to/project
 ```
 
-也可以在项目内的任意子目录运行 `open`，或直接打开一个 Markdown 文件。没有项目配置时进入阅读模式；不传路径时使用当前目录。底层 `serve` 命令保留给需要明确控制启动行为的脚本：
+也可以在项目内的任意子目录运行 `open`，或直接打开一个 Markdown 文件。不传路径时使用当前目录。打开已收录的正文或草稿时进入工作区，打开普通 Markdown（包括项目内的 README）时进入阅读模式。底层 `serve` 命令保留给需要明确控制启动行为的脚本：
 
 ```bash
 math-workspace serve
@@ -1558,7 +1558,7 @@ Reader 支持稿首 YAML 元数据：从文件首行的 `---` 开始，以独占
 
 ### 纯阅读模式
 
-用户主动选择“在 Math Workspace 中打开”普通 Markdown，或运行 `math-workspace open /path/to/notes.md` 时，没有项目配置也可以阅读。页眉标明“阅读模式”；保留原稿标题、编号、引用与 Markdown 语义，支持 `$...$`、`$$...$$`、`\(...\)`、`\[...\]` 公式、目录、当前文档文字与公式搜索、复制、字号和外观。
+用户主动选择“在 Math Workspace 中打开”普通 Markdown，或运行 `math-workspace open /path/to/notes.md` 时，Reader 以阅读模式打开项目目录之外或未收录的所选文件。页眉标明“阅读模式”，保留原稿标题、编号、引用与 Markdown 语义，支持 `$...$`、`$$...$$`、`\(...\)`、`\[...\]` 公式、目录、当前文档文字与公式搜索、复制、字号和外观。
 
 打开文件只读取当前文档，不扫描整个仓库；“浏览文件夹”按需列出当前层的子目录和 Markdown 文件，点击后才读取正文。本地图片和文档链接限于所选文件夹范围，不能通过符号链接或目录穿越读取外部文件。仅已打开文档监听内容更新，不启动 Lean、符号审核、Git diff 或发布任务。
 
@@ -1741,7 +1741,7 @@ MCP `read_archives` 以 `list`、`history`、`source` 提供分页只读查询�
 
 ## Codex 文件打开与定位
 
-启用插件后，Codex 的 Markdown 文件右键菜单和右侧预览的“打开方式”菜单会提供原生 Math Workspace 阅读器。选择它后，文件直接在当前对话的右侧面板打开，不启动外部浏览器；也可以主动保存为首选阅读器。没有项目配置时使用纯阅读模式，有配置时启用对应工作区功能。安装或更新后重启 Codex，以刷新文件阅读器列表。
+启用插件后，Codex 的 Markdown 文件右键菜单和右侧预览的“打开方式”菜单会提供原生 Math Workspace 阅读器。选择它后，文件直接在当前对话的右侧面板打开，也可以主动保存为首选阅读器。已收录的正文和草稿使用工作区功能。项目内的 README 和其他未收录的 Markdown 可以在同一面板用纯阅读模式打开。安装或更新后重启 Codex，以刷新文件阅读器列表。
 
 旧的用户级外部处理器是独立的兼容入口，会启动或复用浏览器 Reader，不是原生侧栏。若之前安装过它，可移除重复菜单项：
 

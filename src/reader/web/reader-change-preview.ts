@@ -4,7 +4,7 @@ import { readerIconAction, describeReaderIconAction } from './reader-icons';
 
 type Preview = ReaderGitPrevious<ReaderLabel, ReaderPage>;
 export interface ReaderChangePreviewHost {
-    context(): { filePath: string; sourceHash?: string; commit?: string; project: string; token: string; language: 'zh' | 'en' } | undefined;
+    context(): { filePath: string; sourceHash?: string; commit?: string; reviewBase?: string; project: string; token: string; language: 'zh' | 'en' } | undefined;
     request(route: string, init?: RequestInit): Promise<Response>;
     render(source: string, previous?: Preview): string;
     beforeOpen(): void;
@@ -36,7 +36,7 @@ export class ReaderChangePreview {
     };
     constructor(private host: ReaderChangePreviewHost) {}
     private t(zh: string, en: string): string { return this.host.context()?.language === 'zh' ? zh : en; }
-    private contextIdentity(): string { const c = this.host.context(); return JSON.stringify([c?.project, c?.token, c?.filePath, c?.sourceHash, c?.commit]); }
+    private contextIdentity(): string { const c = this.host.context(); return JSON.stringify([c?.project, c?.token, c?.filePath, c?.sourceHash, c?.commit, c?.reviewBase]); }
     isOpen(): boolean { return !!this.panel; }
     update(): void {
         if (this.panel && (this.identity !== this.contextIdentity() || !this.target?.isConnected)) this.close(false);
@@ -90,7 +90,9 @@ export class ReaderChangePreview {
         this.status = 'loading'; this.payload = undefined; this.render(); this.place();
         const current = () => this.panel === panel && generation === this.generation && identity === this.contextIdentity() && !abort.signal.aborted;
         try {
-            const response = await this.host.request(this.host.route?.() || '/api/page-before?path=' + encodeURIComponent(context.filePath), { signal: abort.signal, cache: 'no-store', headers: { 'x-math-workspace-token': context.token, 'x-math-workspace-project': context.project } });
+            const route = '/api/page-before?path=' + encodeURIComponent(context.filePath)
+                + (context.reviewBase ? '&base=' + encodeURIComponent(context.reviewBase) : '');
+            const response = await this.host.request(this.host.route?.() || route, { signal: abort.signal, cache: 'no-store', headers: { 'x-math-workspace-token': context.token, 'x-math-workspace-project': context.project } });
             const payload = response.ok ? await response.json() as Preview : undefined;
             if (!current()) return;
             if (payload?.filePath === context.filePath && payload.sourceHash === context.sourceHash && (!context.commit || payload.commit === context.commit) && payload.status === 'ready') {
@@ -104,7 +106,10 @@ export class ReaderChangePreview {
         this.panel.querySelector('h2')!.textContent = this.host.title?.() || this.t('此处的旧稿', 'Previous content here');
         this.panel.querySelector('[data-preview-drag]')!.setAttribute('aria-label', this.t('移动旧稿窗口：拖动或用方向键，Home 回到原处', 'Move previous-content window: drag or use arrow keys; Home resets position'));
         describeReaderIconAction(this.panel.querySelector<HTMLButtonElement>('[data-preview-close]')!, this.t('关闭旧稿窗口', 'Close previous content'));
-        this.panel.querySelector<HTMLElement>('[data-preview-description]')!.textContent = (this.host.description?.() || this.t('上次提交', 'Last commit') + (this.payload?.commit ? ' · ' + this.payload.commit.slice(0, 8) : ''))
+        const reviewBase = this.host.context()?.reviewBase;
+        const baseline = reviewBase ? this.t('审阅基准', 'Review baseline') : this.t('上次提交', 'Last commit');
+        const commit = this.payload?.commit;
+        this.panel.querySelector<HTMLElement>('[data-preview-description]')!.textContent = (this.host.description?.() || baseline + (commit && commit !== 'empty' ? ' · ' + commit.slice(0, 8) : ''))
             + (this.status === 'ready' ? this.insertion ? this.t(' · 此处为新增内容，显示相邻旧稿', ' · Added here; showing adjacent old context') : this.t(' · 对照正文，可拖动标题移开窗口', ' · Compare with the page; drag the title to move') : '');
         this.panel.querySelectorAll<HTMLButtonElement>('[data-preview-expand]').forEach(button => {
             const direction = button.dataset.previewExpand;
@@ -114,7 +119,10 @@ export class ReaderChangePreview {
         this.panel.querySelector<HTMLElement>('[data-preview-context]')!.textContent = this.status === 'ready' ? this.start === 0 && this.end === this.blocks.length ? this.t('完整旧稿', 'Full previous manuscript') : this.t('可继续展开上下文', 'More context available') : '';
         const retry = this.panel.querySelector<HTMLButtonElement>('[data-preview-retry]'); if (retry) retry.textContent = this.t('重试', 'Retry');
         if (this.status !== 'ready' && this.body) {
-            const message = this.body.querySelector('[data-preview-message]'); if (message) message.textContent = this.status === 'loading' ? this.t('正在读取旧稿…', 'Loading previous content…') : this.status === 'new-file' ? this.t('这是新增文件，上次提交中还没有这篇稿件。', 'This file is new and has no version in the last commit.') : this.t('暂时无法读取旧稿。', 'Previous content is unavailable.');
+            const message = this.body.querySelector('[data-preview-message]');
+            const added = reviewBase ? this.t('这篇稿件在审阅基准之后新增。', 'This manuscript was added after the review baseline.')
+                : this.t('这是新增文件，上次提交中还没有这篇稿件。', 'This file is new and has no version in the last commit.');
+            if (message) message.textContent = this.status === 'loading' ? this.t('正在读取旧稿…', 'Loading previous content…') : this.status === 'new-file' ? added : this.t('暂时无法读取旧稿。', 'Previous content is unavailable.');
         }
     }
     private render(): void {

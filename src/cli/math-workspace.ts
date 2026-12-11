@@ -2925,9 +2925,9 @@ function parseReaderArgs(args: string[], commandName = 'serve'): { rootPath?: st
             continue;
         }
         if (arg === '--help' || arg === 'help') {
-            console.log(`Usage: math-workspace ${commandName} [project-dir] [--port 0]`);
-            if (commandName === 'serve') console.log('Omit project-dir to choose a local project in Math Workspace.');
-            if (commandName === 'open') console.log('Omit project-dir to use the nearest prepared project, or open the local launcher.');
+            console.log(`Usage: math-workspace ${commandName} [file.md|folder] [--port 0]`);
+            if (commandName === 'serve') console.log('Omit the path to choose a local project in Math Workspace.');
+            if (commandName === 'open') console.log('Omit the path to open from the current directory.');
             process.exitCode = 0;
             return { port: 0, help: true };
         }

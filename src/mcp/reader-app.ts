@@ -21,7 +21,10 @@ export function registerReaderApp(server: McpServer, defaultRoot?: string): Read
         return { contents: [{
             uri: RESOURCE_URI, mimeType: 'text/html;profile=mcp-app', text: await readerAppHtml(),
             _meta: {
-                ui: { csp: { frameDomains: ['blob:'], connectDomains: [], resourceDomains: ['data:', 'blob:'] }, prefersBorder: false },
+                ui: {
+                    csp: { frameDomains: ['blob:'], connectDomains: [], resourceDomains: ['data:', 'blob:', 'https://raw.githubusercontent.com'] },
+                    prefersBorder: false
+                },
                 'openai/ui': { availableDisplayModes: ['inline', 'fullscreen'], preferredDisplayMode: 'fullscreen' },
                 'openai/widgetPrefersBorder': false
             }
@@ -72,7 +75,7 @@ export function registerReaderApp(server: McpServer, defaultRoot?: string): Read
         server.registerTool(entrypoint === 'global' ? 'open_workspace' : 'open_reader', {
             title: 'Math Workspace',
             description: entrypoint === 'global'
-                ? 'Open the current local project or Markdown folder; unconfigured documents use reading mode.'
+                ? 'Open the current local project or Markdown folder. Files outside the project page list use reading mode.'
                 : 'Read the current conversation directory beside this conversation. An explicitly selected file or project overrides that directory; missing context opens the chooser.',
             inputSchema: { projectRoot, pagePath },
             annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
@@ -89,10 +92,10 @@ export function registerReaderApp(server: McpServer, defaultRoot?: string): Read
                     if (!base) throw new Error('Choose an absolute local file or folder, or open from a conversation with a local directory.');
                     requested = path.resolve(base, requested);
                 }
-                const target = requested ? await resolveReaderTarget(path.resolve(requested)) : undefined;
+                const target = requested ? await resolveReaderTarget(requested, false, input.pagePath) : undefined;
                 const root = target?.rootPath;
                 const reader = { launcher: !root,
-                    ...(root ? { projectRoot: root } : {}), ...((input.pagePath || target?.pagePath) ? { pagePath: input.pagePath || target?.pagePath } : {}) };
+                    ...(root ? { projectRoot: root } : {}), ...(target?.pagePath ? { pagePath: target.pagePath } : {}) };
                 return {
                     content: [{ type: 'text' as const, text: 'Math Workspace Reader is ready.' }],
                     structuredContent: { ready: true }, _meta: { reader, readerOpenRequest: request }
@@ -106,13 +109,13 @@ export function registerReaderApp(server: McpServer, defaultRoot?: string): Read
         title: 'Open a Reader view',
         description: 'Create or resume this MCP App instance’s independent local Reader.',
         inputSchema: { viewKey: z.string().regex(/^[a-f0-9]{32}$/), projectRoot, pagePath, scrollTop: z.number().nonnegative().optional(), launcher: z.boolean().optional(),
-            openRequest, resume: z.boolean().optional(), failed: z.boolean().optional() },
+            openRequest, resume: z.boolean().optional(), failed: z.boolean().optional(), restoredPage: z.boolean().optional() },
         annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
         _meta: { ui: { visibility: ['app'] } }
-    }, async ({ viewKey, projectRoot, pagePath, scrollTop, launcher, openRequest, resume, failed }) => {
+    }, async ({ viewKey, projectRoot, pagePath, launcher, openRequest, resume, failed, restoredPage }) => {
         try {
             return { content: [], structuredContent: await gateway.open(viewKey, projectRoot, launcher, pagePath,
-                openRequest ? { session: openRequest.session!, sequence: openRequest.sequence!, issuedAt: openRequest.issuedAt } : undefined, resume, failed) };
+                openRequest ? { session: openRequest.session!, sequence: openRequest.sequence!, issuedAt: openRequest.issuedAt } : undefined, resume, failed, restoredPage) };
         } catch (error) {
             return { isError: true, content: [{ type: 'text' as const, text: error instanceof Error ? error.message : String(error) }] };
         }

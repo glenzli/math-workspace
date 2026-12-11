@@ -9,7 +9,7 @@ Use this installed Codex plugin as the runtime and generic-skill provider for Co
 
 Use `open_reader` to read, inspect, or navigate local Markdown or a prepared Math Workspace project beside the current conversation. Use `open_workspace` for the standalone project entry. When discussing a quoted selection, read the inline Markdown attachment and its source location; use the original file when more context is needed.
 - The plugin also registers the native Markdown file viewer: choosing Math Workspace from a file context menu or preview viewer menu opens the current conversation's side panel. Do not install the legacy external `codex-handler` unless the user requests a browser or an older host requires it.
-- Pass the explicitly chosen Markdown file or current local project folder. Valid `.math-workspace/config.json` enables workspace tools; without it, the Reader uses lightweight reading mode.
+- Pass the explicitly chosen Markdown file or current local project folder. Configured projects and their listed manuscript and draft pages use workspace tools. Other Markdown files, including a project's README, use lightweight reading mode.
 - Pass a project-relative `pagePath` when the user identified a chapter to open.
 - If no current local context is available, call the tool without a root to use the local chooser. Reading mode never initializes a project, scans formal objects or starts Lean, audit, Git-diff or publication operations. A damaged configuration is shown explicitly; the user can choose reading-only fallback.
 - The tool opens a local, read-only Math Workspace. Use its UI for source selection, definitions, and formulas.

@@ -9,7 +9,9 @@ export interface ReaderToolbarMenuLabels {
     toolsDisplay: string;
     definitions: string;
     symbols: string;
+    relations: string;
     propositions: string;
+    revisionReview: string;
     symbolAudit: string;
     versionHistory: string;
     pdfPublication: string;
@@ -131,9 +133,11 @@ export class ReaderToolbarMenu {
         }
         this.group('reference', [
             this.item('definitions', 'definition', { panel: 'definitions' }),
-            this.item('symbols', 'sigma', { panel: 'symbols' })
+            this.item('symbols', 'sigma', { panel: 'symbols' }),
+            this.item('relations', 'list-plus', { panel: 'relations' })
         ]);
         this.group('review', [
+            this.item('revisionReview', 'compare', { panel: 'revision-review' }),
             this.item('propositions', 'propositions', { panel: 'propositions' }),
             this.item('symbolAudit', 'scan', { panel: 'symbol-audit' })
         ]);

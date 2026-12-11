@@ -1,6 +1,6 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import { mergeConfig, pathPatternMatches, scanFormalDocuments, shouldExcludeScanPath, sortManuscriptPages, toPosix } from '@math-workspace/core';
+import { isFormalPagePath, mergeConfig, pathPatternMatches, scanFormalDocuments, shouldExcludeScanPath, sortManuscriptPages, toPosix } from '@math-workspace/core';
 import { isLeanSourcePath, scanLeanWorkspace } from '../lean/lean-index';
 import { ReadInputs } from './input-cache';
 import {
@@ -46,6 +46,26 @@ async function readConfig(rootPath: string): Promise<any> {
     return mergeConfig(JSON.parse(await fs.readFile(configPath, 'utf8')));
 }
 
+function scansFormalDirectory(directory: string, config: any): boolean {
+    return path.posix.basename(directory) !== '.lake' && !shouldExcludeScanPath(directory, config);
+}
+
+function scansDraftDirectory(directory: string, collections: readonly DocumentCollection[]): boolean {
+    return !isHardIgnoredDirectory(path.posix.basename(directory)) && collections.some(collection => collectionMayContainPath(directory, collection));
+}
+
+/** Test a selected Markdown path using the same traversal and page rules as the scan. */
+export function isWorkspacePagePath(filePath: string, config: any): boolean {
+    const directories: string[] = [];
+    for (let directory = path.posix.dirname(filePath); directory !== '.' && directory !== '/'; directory = path.posix.dirname(directory)) {
+        directories.push(directory);
+    }
+    if (isFormalPagePath(filePath) && !shouldExcludeScanPath(filePath, config)
+        && directories.every(directory => scansFormalDirectory(directory, config))) return true;
+    const collections = documentCollections(config);
+    return !!findDocumentCollection(filePath, collections) && directories.every(directory => scansDraftDirectory(directory, collections));
+}
+
 async function collectMarkdownFiles(rootPath: string, config: any, directory = rootPath, files: string[] = [], budget?: SourceEventBudget, inputs?: ReadInputs): Promise<string[]> {
     await inputs?.track(directory);
     const entries = await fs.readdir(directory, { withFileTypes: true });
@@ -54,7 +74,7 @@ async function collectMarkdownFiles(rootPath: string, config: any, directory = r
         const absolutePath = path.join(directory, entry.name);
         const relativePath = toPosix(path.relative(rootPath, absolutePath));
         if (entry.isDirectory()) {
-            if (entry.name !== '.lake' && !shouldExcludeScanPath(relativePath, config)) {
+            if (scansFormalDirectory(relativePath, config)) {
                 await collectMarkdownFiles(rootPath, config, absolutePath, files, budget, inputs);
             }
             continue;
@@ -77,12 +97,10 @@ async function collectDraftMarkdownFiles(rootPath: string, collections: readonly
     const entries = await fs.readdir(directory, { withFileTypes: true });
     for (const entry of entries) {
         if (budget && --budget.entries < 0) throw new Error('Source watcher inspection limit reached.');
-        if (entry.isDirectory() && isHardIgnoredDirectory(entry.name)) continue;
         const absolutePath = path.join(directory, entry.name);
         const relativePath = toPosix(path.relative(rootPath, absolutePath));
         if (entry.isDirectory()) {
-            const collectionCouldContain = collections.some(collection => collectionMayContainPath(relativePath, collection));
-            if (collectionCouldContain) {
+            if (scansDraftDirectory(relativePath, collections)) {
                 await collectDraftMarkdownFiles(rootPath, collections, absolutePath, files, budget, inputs);
             }
             continue;
@@ -193,7 +211,7 @@ export class ReaderWorkspace {
     private readonly pendingMetadataPaths = new Set<string>();
     private leanAnalysis?: { documents: Map<string, string>; promise: Promise<WorkspaceSnapshot> };
 
-    constructor(readonly rootPath: string, private readonly options: { deferLean?: boolean } = {}) {}
+    constructor(readonly rootPath: string, private readonly options: { deferLean?: boolean; initialPagePath?: string } = {}) {}
 
     async start(): Promise<void> {
         this.closed = false;
@@ -416,6 +434,7 @@ export class ReaderWorkspace {
                 const refreshed = await loadWorkspaceSnapshot(this.rootPath, (this.snapshot?.revision || 0) + 1,
                     { ...this.options, inputs, trackDocumentState: false });
                 if (this.closed) return;
+                refreshed.state.initialPagePath = this.options.initialPagePath;
                 // A reconciliation has no native path hint. Derive exact changed pages
                 // so the active article reloads for edits, additions and deletions.
                 if (this.snapshot) for (const file of new Set([...this.snapshot.documents.keys(), ...refreshed.documents.keys()])) {

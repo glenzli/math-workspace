@@ -6,6 +6,7 @@ import { readerFetch, readerEvents, isReaderEmbedded } from './reader-route';
 import { initializeReaderHost, isReaderPageRestored, expandReader, readerExpansionTarget, subscribeReaderHostContext, subscribeReaderLaunch, readerHistory, readerSearch, canReferenceReaderInConversation, referenceReaderInConversation, type ReaderEvents, type ReaderLaunchEvent } from './reader-host';
 import { readerReference } from './reader-references';
 import { mountReaderAssets } from './reader-assets';
+import { readerAnchorPrefix } from './reader-markdown-anchors';
 import { mountReaderEmbeddedView, readerViewStateChanged } from './reader-embed';
 import { mountReaderFigures } from './reader-figures';
 import { mountReaderFormulaLayout, type ReaderFormulaLayout } from './reader-formula-layout';
@@ -44,6 +45,9 @@ import { readerIcon, readerIconAction, replaceReaderButtonIcon, type ReaderIconN
 import { ReaderToolbarPanel } from './reader-toolbar-panel';
 import { ReaderToolbarMenu } from './reader-toolbar-menu';
 import { ReaderUncommittedChanges } from './reader-uncommitted';
+import { ReaderRevisionReviewPanel } from './reader-revision-review';
+import { loadManuscriptRelationsPanel } from './manuscript-relations-runtime';
+import type { ManuscriptSourceSelection } from '../manuscript-relation-types';
 import { ReaderDocumentHistory } from './reader-document-history';
 import { readerPublishedVersion, readerPublicationCoverage, readerPublicationCoverageText, readerPublicationCoverageDescription } from './reader-publication-status';
 import { ReaderPageAnalysis } from './reader-page-analysis';
@@ -132,7 +136,9 @@ const words = {
         uncommittedChanges: '未提交修改',
         definitions: '定义',
         symbols: '符号',
+        relations: '来源与例证',
         propositions: '命题审阅',
+        revisionReview: '近期修订',
         symbolAudit: '符号审计',
         symbolAuditIntro: '仅在点击开始后调用 Codex。它结合原文检查同形记号的含义冲突，以及异形记号的复用机会；保留合理的局部复用与必要区分，简化建议由人工取舍。',
         draftFormalToolsUnavailable: '探索稿中不可用',
@@ -320,7 +326,9 @@ const words = {
         uncommittedChanges: 'Uncommitted changes',
         definitions: 'Definitions',
         symbols: 'Symbols',
+        relations: 'Sources and examples',
         propositions: 'Proposition review',
+        revisionReview: 'Recent revisions',
         symbolAudit: 'Symbol audit',
         symbolAuditIntro: 'Codex is called only after you start an audit. It checks source context for same-surface conflicts and opportunities to reuse different notation, preserving reasonable local reuse and necessary distinctions. Simplification suggestions remain yours to assess.',
         draftFormalToolsUnavailable: 'Unavailable for exploratory drafts',
@@ -756,6 +764,8 @@ class ReaderApplication {
     private changeNavigation!: ReaderChangeNavigation;
     private tooltip!: ReaderTooltip;
     private propositionReview!: ReaderPropositionReview;
+    private revisionReview!: ReaderRevisionReviewPanel;
+    private manuscriptSource?: ManuscriptSourceSelection;
     private archive!: ReaderArchive;
     private publication!: ReaderPublication;
     private createPage!: ReaderCreatePage;
@@ -787,8 +797,9 @@ class ReaderApplication {
         const initialView = queryView();
         const initialScroll = Number(new URLSearchParams(readerSearch()).get('readerScroll')) || 0;
         const initialLocation = querySourceLocation();
-        const requested = this.pageForPath(queryPath());
-        const initialPath = this.readingOnly ? (queryPath() || this.state?.initialPagePath || this.defaultPagePath()) : requested && (!isReaderPageRestored() || requested.documentMode !== 'draft')
+        const requestedPath = queryPath() || this.state?.initialPagePath || '';
+        const requested = this.pageForPath(requestedPath);
+        const initialPath = this.readingOnly ? (requestedPath || this.defaultPagePath()) : requested && (!isReaderPageRestored() || requested.documentMode !== 'draft')
             ? requested.filePath : this.defaultPagePath();
         if (!initialPath) {
             this.uncommitted?.bind();
@@ -851,10 +862,14 @@ class ReaderApplication {
         this.liveStatus = this.root.querySelector('#reader-live') as HTMLElement;
         this.toolbarMenu = new ReaderToolbarMenu(this.root, () => this.dictionary(), () => this.prepareToolbarView('menu'), readerPreferences);
         this.pageAnalysis = new ReaderPageAnalysis(readerFetch);
-        this.uncommitted = new ReaderUncommittedChanges(this.article, this.root.querySelector('#reader-uncommitted')!, () => this.uiLanguage, readerFetch, () => { this.queueSourceLineNumberAlignment(); this.changeNavigation?.update(); this.sourceActions?.updateChanges?.(); }, () => { this.renderFileChangeBadges(); this.changeNavigation?.update(); this.sourceActions?.updateChanges?.(); });
+        this.uncommitted = new ReaderUncommittedChanges(this.article, this.root.querySelector('#reader-uncommitted')!, () => this.uiLanguage, readerFetch,
+            () => { this.queueSourceLineNumberAlignment(); this.changeNavigation?.update(); this.sourceActions?.updateChanges?.(); this.revisionReview?.update(); },
+            () => { this.renderFileChangeBadges(); this.changeNavigation?.update(); this.sourceActions?.updateChanges?.(); this.revisionReview?.update(); });
         this.changeNavigation = new ReaderChangeNavigation(this.main, {
             article: this.article,
-            context: () => this.page && !this.symbolAuditReportOpen ? { filePath: this.page.filePath, sourceHash: this.page.sourceHash, commit: this.uncommitted.baselineCommit(), project: this.state?.projectId || '', token: this.state?.requestToken || '', language: this.uiLanguage } : undefined,
+            context: () => this.page && !this.symbolAuditReportOpen ? { filePath: this.page.filePath, sourceHash: this.page.sourceHash,
+                commit: this.uncommitted.baselineCommit(), reviewBase: this.uncommitted.revisionHighlights().base,
+                project: this.state?.projectId || '', token: this.state?.requestToken || '', language: this.uiLanguage } : undefined,
             targets: () => this.uncommitted.targets(), hasChanges: () => this.uncommitted.hasChanges(), request: readerFetch,
             reveal: target => revealExerciseTarget(target),
             render: (source, previous) => renderFormalDocument(this.markdown, source, { currentFilePath: this.page?.filePath || '', labels: previous?.labels || this.page?.labels || {}, pages: previous?.pages || this.state?.pages || [], language: this.state?.language || 'zh' }).html,
@@ -909,6 +924,12 @@ class ReaderApplication {
             toggleFormulaLayout: formula => this.formulaLayout?.toggle(formula) || Promise.resolve(),
             canCompare: location => !this.readingOnly && this.changeNavigation.canCompare(location),
             compare: (location, trigger) => this.changeNavigation.openComparison(location, trigger),
+            rememberDraftSource: location => {
+                const page = this.page;
+                if (page?.page.documentMode !== 'draft' || page.filePath !== location.filePath || !page.sourceHash) return;
+                this.manuscriptSource = { filePath: location.filePath, startLine: location.startLine, endLine: location.endLine, sourceHash: page.sourceHash };
+                this.reportLive(this.uiLanguage === 'zh' ? '已选出处。在正文页打开「来源与例证」即可保存。' : 'Source selected. Open Sources and examples on the manuscript page to save it.');
+            },
             reference: async (location, markdown) => {
                 try {
                     const page = this.page, projectId = this.state?.projectId;
@@ -931,6 +952,7 @@ class ReaderApplication {
                     restoreFormula: dictionary.restoreFormula,
                     adaptingFormula: dictionary.adaptingFormula,
                     comparePrevious: dictionary.comparePrevious,
+                    draftSource: this.page?.page.documentMode === 'draft' ? this.uiLanguage === 'zh' ? '记为出处' : 'Use as source' : undefined,
                     copySelectedMarkdown: dictionary.copySelectedMarkdown,
                     copySourceLines: dictionary.copySourceLines,
                     lookupDefinition: dictionary.lookupDefinition,
@@ -1031,6 +1053,37 @@ class ReaderApplication {
             report: message => this.reportLive(message)
         });
         this.toolbarPanel = new ReaderToolbarPanel(() => ({ close: this.dictionary().close }));
+        this.revisionReview = new ReaderRevisionReviewPanel({
+            context: () => !this.readingOnly && this.state?.projectId && this.state.requestToken ? {
+                project: this.state.projectId, token: this.state.requestToken, filePath: this.page?.filePath, language: this.uiLanguage
+            } : undefined,
+            request: readerFetch,
+            highlights: () => this.uncommitted.revisionHighlights(),
+            setBaseline: base => this.uncommitted.setReviewBase(base),
+            pages: () => this.state?.pages || [],
+            locate: (filePath, line) => {
+                if (line && filePath === this.page?.filePath) {
+                    this.toolbarPanel.close();
+                    this.scrollToSourceLocation({ line });
+                    return;
+                }
+                void this.openPage(filePath, 'push', '', false, line ? { line } : undefined, !line)
+                    .catch(error => this.reportLive(error instanceof Error ? error.message : String(error)));
+            },
+            leanBuild: id => {
+                const marker = this.page?.dependencyMarkers?.[id];
+                if (!marker?.leanDeclarationCount) return undefined;
+                return 'Lean · ' + leanStatusLabel(this.uiLanguage, 'build', marker.leanStatus?.build);
+            },
+            openLean: id => {
+                this.prepareToolbarView('lean');
+                void this.leanReview.open(id, this.root.querySelector<HTMLElement>('#reader-lean-review') || undefined);
+            },
+            canCompare: () => !!this.uncommitted.targets().length,
+            compare: trigger => { void this.changeNavigation.compareFirstChange(trigger); },
+            close: () => this.toolbarPanel.close(true),
+            reposition: () => this.toolbarPanel.reposition()
+        });
         this.propositionReview = new ReaderPropositionReview({
             labels: () => {
                 const dictionary = this.dictionary();
@@ -1166,6 +1219,12 @@ class ReaderApplication {
         if (projectChanged || this.state?.requestToken !== state.requestToken) this.uncommitted?.bind();
         const formulaContextChanged = projectChanged || this.state?.requestToken !== state.requestToken || this.state?.language !== state.language;
         if (this.toolbarPanel?.isActive('chapters')) this.toolbarPanel.close(this.titleNavigationHasFocus());
+        if (projectChanged || this.state?.requestToken !== state.requestToken) {
+            this.manuscriptSource = undefined;
+            this.revisionReview?.reset();
+            if (this.toolbarPanel?.isActive('revision-review')) this.toolbarPanel.close();
+            if (this.toolbarPanel?.isActive('relations')) this.toolbarPanel.close();
+        }
         if (projectChanged) this.toolbarMenu?.close();
         if (projectChanged || this.state?.mode !== state.mode) this.plainNavigation?.reset();
         if (formulaContextChanged) this.formulaLayout?.dispose();
@@ -1377,12 +1436,13 @@ class ReaderApplication {
         }
         this.root.querySelectorAll<HTMLButtonElement>('[data-panel]').forEach(button => {
             const panel = button.dataset.panel || '';
-            const unavailable = isDraft && unavailablePanels.has(panel);
+            const needsProject = (panel === 'revision-review' || panel === 'relations') && !this.state?.projectId;
+            const unavailable = needsProject || isDraft && unavailablePanels.has(panel);
             button.disabled = unavailable;
             button.classList.toggle('is-unavailable', unavailable);
-            const titleKey = panel === 'symbol-audit' ? 'symbolAudit' : panel;
+            const titleKey = panel === 'symbol-audit' ? 'symbolAudit' : panel === 'revision-review' ? 'revisionReview' : panel;
             const candidate = dictionary[titleKey as keyof typeof dictionary];
-            const label = unavailable
+            const label = needsProject ? dictionary.chooseProject : unavailable
                 ? dictionary.draftFormalToolsUnavailable
                 : (typeof candidate === 'string' ? candidate : panel);
             button.dataset.readerTooltip = label;
@@ -1835,7 +1895,8 @@ class ReaderApplication {
         historyMode: 'push' | 'replace' | 'pop',
         anchor = '',
         preserveScroll = false,
-        sourceLocation?: ReaderSourceLocation
+        sourceLocation?: ReaderSourceLocation,
+        keepRevisionReview = false
     ): Promise<void> {
         if (this.openingSelection) return;
         if (!this.state || (!this.readingOnly && !this.state.pages.some(page => page.filePath === filePath))) return;
@@ -1854,7 +1915,7 @@ class ReaderApplication {
         this.leanReview.navigationStarted(filePath);
         this.createPage?.navigationStarted();
         this.toolbarMenu.close();
-        this.toolbarPanel.close();
+        if (!keepRevisionReview || !this.toolbarPanel.isActive('revision-review')) this.toolbarPanel.close();
         this.symbolAuditReportOpen = false;
         this.article.classList.remove('is-symbol-audit-report');
         const previousScroll = this.main.scrollTop;
@@ -2042,8 +2103,10 @@ class ReaderApplication {
     }
 
     private scrollToAnchor(anchor: string): void {
-        const id = anchor.replace(/^#/, '');
-        const target = this.article.querySelector('#' + CSS.escape(id));
+        let id = anchor.replace(/^#/, '');
+        try { id = decodeURIComponent(id); } catch { /* Use the literal fragment if its escaping is malformed. */ }
+        const target = this.article.querySelector('#' + CSS.escape(id)) ||
+            this.article.querySelector('#' + CSS.escape(readerAnchorPrefix + id));
         revealExerciseTarget(target);
         target?.scrollIntoView({ block: 'start', behavior: 'smooth' });
     }
@@ -2103,16 +2166,40 @@ class ReaderApplication {
             && ['definitions', 'symbols', 'propositions', 'symbol-audit'].includes(view)) return;
         this.prepareToolbarView('panel');
         const dictionary = this.dictionary();
-        const titleKey = view === 'symbol-audit' ? 'symbolAudit' : view;
+        const titleKey = view === 'symbol-audit' ? 'symbolAudit' : view === 'revision-review' ? 'revisionReview' : view;
         const candidate = dictionary[titleKey as keyof typeof dictionary];
         const title = typeof candidate === 'string' ? candidate : view;
         this.toolbarPanel.open(view, trigger, () => { const label = this.dictionary()[titleKey as keyof ReturnType<ReaderApplication['dictionary']>]; return typeof label === 'string' ? label : view; }, content => {
             if (view === 'contents') this.renderContents(content);
             if (view === 'definitions') this.renderDefinitions(content);
             if (view === 'symbols') this.renderSymbols(content);
+            if (view === 'relations') void this.mountManuscriptRelations(content);
             if (view === 'propositions') this.propositionReview.render(content, this.currentPropositionReviewItems());
+            if (view === 'revision-review') this.revisionReview.mount(content);
             if (view === 'symbol-audit') this.renderSymbolAudit(content);
         }, this.toolbarMenu.anchorFor(trigger));
+    }
+
+    private async mountManuscriptRelations(container: HTMLElement): Promise<void> {
+        const page = this.page, state = this.state, source = this.manuscriptSource;
+        if (!page || !state?.requestToken || !state.projectId) return;
+        const request = (route: string, init?: RequestInit) => readerFetch(route, { ...init, headers: {
+            ...init?.headers, 'x-math-workspace-token': state.requestToken!, 'x-math-workspace-project': state.projectId!
+        } });
+        const current = () => container.isConnected && this.page === page && this.state?.projectId === state.projectId && this.state?.requestToken === state.requestToken;
+        container.textContent = this.uiLanguage === 'zh' ? '正在读取…' : 'Loading…';
+        try {
+            const panel = await loadManuscriptRelationsPanel(() => request('/api/manuscript-relations-panel'));
+            if (!current()) return;
+            await panel.mountManuscriptRelations(container, {
+                filePath: page.filePath, draft: page.page.documentMode === 'draft', language: this.uiLanguage, source, request, current,
+                locate: location => { if (current()) void this.openPage(location.filePath, 'push', '', false, { line: location.line }); },
+                saved: () => { if (this.manuscriptSource === source) this.manuscriptSource = undefined; },
+                reposition: () => this.toolbarPanel.reposition()
+            });
+        } catch {
+            if (current()) container.textContent = this.uiLanguage === 'zh' ? '请重开 Reader 加载来源与例证。' : 'Reopen the Reader to load sources and examples.';
+        }
     }
 
     private titleNavigationScope(): { title: string; pages: ReaderPage[] } | undefined {

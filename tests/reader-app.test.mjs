@@ -80,9 +80,12 @@ export async function testReaderApps() {
         assert.equal(resource.mimeType, 'text/html;profile=mcp-app');
         assert.deepEqual(resource._meta.ui.csp.frameDomains, ['blob:']);
         assert.deepEqual(resource._meta.ui.csp.connectDomains, []);
+        assert.deepEqual(resource._meta.ui.csp.resourceDomains, ['data:', 'blob:', 'https://raw.githubusercontent.com']);
         assert.match(resource.text, /data-math-workspace-app/);
         assert.match(resource.text, /ui\/initialize/);
         assert.match(resource.text, /data:font\/woff2;base64,/);
+        const readerCss = resource.text.match(/<style>([\s\S]*?)<\/style>/)[1];
+        assert.equal(/format\(["'](?:woff|truetype)["']\)/.test(readerCss), false, 'The embedded stylesheet references only its bundled font format.');
         assert.doesNotMatch(resource.text, /<(?:script|link)[^>]+(?:src|href)="[^"]+\.(?:js|css)"/);
         assert.doesNotMatch(resource.text, /<iframe[^>]+src="http:/);
         assert.ok(Buffer.byteLength(resource.text) < 1_900_000, 'The optional formula engine must stay outside the initial Reader resource.');
@@ -177,7 +180,24 @@ export async function testReaderApps() {
             _meta: { 'openai/resource': { path: path.join(roots[0], 'book1/01-foundations.md') } } });
         assert.deepEqual(configuredSeed._meta.reader, { launcher: false, projectRoot: await fs.realpath(roots[0]), pagePath: 'book1/01-foundations.md' });
         const first = 'a'.repeat(32), second = 'b'.repeat(32), launcher = 'c'.repeat(32);
-        await open(first, { projectRoot: roots[0] }); await open(second, { projectRoot: roots[1] }); await open(launcher, { launcher: true });
+        await open(first, configuredSeed._meta.reader);
+        const formalFileState = await json(first, '/api/state');
+        assert.equal(formalFileState.mode, 'workspace');
+        assert.equal(formalFileState.initialPagePath, 'book1/01-foundations.md');
+        const readme = path.join(roots[0], 'README.md');
+        await fs.writeFile(readme, '# Workspace README\n\n$$x^2 = 1$$\n');
+        const readmeSeed = await client.callTool({ name: 'open_file', arguments: { file: { ...fileInput.file, name: 'README.md' } },
+            _meta: { 'openai/resource': { path: readme } } });
+        assert.deepEqual(readmeSeed._meta.reader, { launcher: false, projectRoot: roots[0], pagePath: 'README.md' });
+        await open(first, readmeSeed._meta.reader);
+        const readmeState = await json(first, '/api/state');
+        assert.equal(readmeState.mode, 'reading');
+        assert.equal(readmeState.initialPagePath, 'README.md');
+        assert.deepEqual(readmeState.pages.map(page => page.filePath), ['README.md']);
+        assert.match((await json(first, '/api/page?path=README.md')).content, /Workspace README/);
+        await open(first, { ...readmeSeed._meta.reader, restoredPage: true });
+        assert.equal((await json(first, '/api/state')).mode, 'workspace', 'Reopening the project uses its workspace even after reading its README.');
+        await open(second, { projectRoot: roots[1] }); await open(launcher, { launcher: true });
         assert.equal((await json(first, '/api/state')).rootName, 'first');
         assert.equal((await json(second, '/api/state')).rootName, 'second');
         const chooser = await json(launcher, '/api/state');
@@ -611,6 +631,7 @@ async function testReaderLaunchState() {
         await new Promise(resolve => setImmediate(resolve));
         const open = sent.find(message => message.params?.name === 'reader_view');
         assert.equal(open.params.arguments.projectRoot, fixture.expectedRoot);
+        assert.equal(open.params.arguments.restoredPage, fixture.restored);
         receive({ jsonrpc: '2.0', id: open.id, result: { structuredContent: { ready: true } } });
         await initializing;
         assert.equal(exports.canReferenceReaderInConversation(), false, 'Message support alone must not enable a draft handoff.');

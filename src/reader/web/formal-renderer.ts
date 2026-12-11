@@ -6,6 +6,7 @@ import { MarkdownFence } from '../../../packages/core/src/markdown-fence';
 import { isPageLabelType } from '../../../packages/core/src/page-structure';
 import { installExerciseRules } from './reader-exercises';
 import { installMarkdownDetails } from '../../markdown/details';
+import { installReaderMarkdownAnchors } from './reader-markdown-anchors';
 import MarkdownIt from 'markdown-it';
 import { installInteractiveFigureRule } from './reader-figures';
 import { installFigureCaptionRule } from '../../figures/captions';
@@ -582,17 +583,23 @@ function installWorkspaceAssetRule(markdown: MarkdownIt, resolvePath = resolveRe
             const route = readerRoute('/api/asset?path=' + encodeURIComponent(resolvePath(source, env.readerCurrentFilePath || '')));
             token.attrSet('src', isReaderApp() ? emptyReaderImage : route);
             if (isReaderApp()) token.attrSet('data-reader-asset', route);
+        } else if (/^https:/i.test(source)) {
+            token.attrSet('referrerpolicy', 'no-referrer');
         }
         return defaultImage(tokens, index, options, env, self);
     };
 }
 
 function installWorkspaceLinkRule(markdown: MarkdownIt, resolvePath = resolveReaderPath): void {
+    installReaderMarkdownAnchors(markdown);
     const defaultLinkOpen = markdown.renderer.rules.link_open
         || ((tokens: any[], index: number, options: any, _env: any, self: any) => self.renderToken(tokens, index, options));
     markdown.renderer.rules.link_open = (tokens: any[], index: number, options: any, env: any, self: any) => {
         const token = tokens[index];
         const href = token.attrGet('href') || '';
+        if (href.startsWith('#') && href.length > 1 && env.readerCurrentFilePath) {
+            token.attrSet('data-reader-page', env.readerCurrentFilePath);
+        }
         if (!href || /^(?:[a-z][a-z0-9+.-]*:|#|\/\/)/i.test(href)) {
             return defaultLinkOpen(tokens, index, options, env, self);
         }
@@ -602,9 +609,9 @@ function installWorkspaceLinkRule(markdown: MarkdownIt, resolvePath = resolveRea
         if (!/\.md$/i.test(filePath)) {
             return defaultLinkOpen(tokens, index, options, env, self);
         }
-        const anchor = hashIndex >= 0 ? href.slice(hashIndex + 1) : '';
+        const fragment = hashIndex >= 0 ? href.slice(hashIndex) : '';
         token.attrSet('data-reader-page', filePath);
-        token.attrSet('href', '?path=' + encodeURIComponent(filePath) + (anchor ? '#' + encodeURIComponent(anchor) : ''));
+        token.attrSet('href', '?path=' + encodeURIComponent(filePath) + fragment);
         return defaultLinkOpen(tokens, index, options, env, self);
     };
 }

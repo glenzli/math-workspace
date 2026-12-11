@@ -103,7 +103,7 @@ function dependencyNeighbors(
         .sort((left, right) => left.display.localeCompare(right.display, 'zh-Hans-CN'));
 }
 
-function isStrictDependencyEdge(edge: NonNullable<ReaderDependencyGraph['edges']>[number]): boolean {
+export function isStrictDependencyEdge(edge: NonNullable<ReaderDependencyGraph['edges']>[number]): boolean {
     return edge.layer !== 'pedagogical' && edge.relation !== 'explanatory' && (edge.where === 'statement' || edge.where === 'proof');
 }
 

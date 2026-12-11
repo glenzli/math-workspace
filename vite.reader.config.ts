@@ -31,10 +31,30 @@ function publicationPdfRuntimePlugin() {
     };
 }
 
+function manuscriptRelationsPanelPlugin() {
+    let output = '';
+    return {
+        name: 'manuscript-relations-panel',
+        apply: 'build' as const,
+        configResolved(config: any) { output = path.resolve(config.root, config.build.outDir); },
+        async closeBundle() {
+            await build({ configFile: false, root: __dirname, logLevel: 'warn',
+                build: {
+                    outDir: path.join(output, 'manuscript-relations'), emptyOutDir: true, target: 'es2022', sourcemap: false,
+                    lib: { entry: path.resolve(__dirname, 'src/reader/web/manuscript-relations-panel.ts'), formats: ['es'], fileName: () => 'panel.mjs' },
+                    rollupOptions: { output: { inlineDynamicImports: true } }
+                }
+            });
+        }
+    };
+}
+
 export default defineConfig({
     root: path.resolve(__dirname, 'src/reader/web'),
     base: './',
-    plugins: [publicationPdfRuntimePlugin(), formulaRuntimePlugin()],
+    // The native panel embeds this bundle. Keep unique license notices in one place.
+    esbuild: { legalComments: 'eof' },
+    plugins: [publicationPdfRuntimePlugin(), formulaRuntimePlugin(), manuscriptRelationsPanelPlugin()],
     build: {
         outDir: path.resolve(__dirname, 'out/reader'),
         emptyOutDir: true,

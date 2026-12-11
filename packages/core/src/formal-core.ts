@@ -1481,6 +1481,10 @@ function parseNumberingUnit(basename: string): NumberingUnit | undefined {
     };
 }
 
+export function isFormalPagePath(filePath: string): boolean {
+    return Boolean(unnumberedPageKind(filePath) || parseNumberingUnit(path.posix.basename(filePath)));
+}
+
 function parseMarkdownHeadingLine(line: string): { level: number; id?: string; title: string } | undefined {
     const match = line.match(/^[ \t]{0,3}(#{1,6})[ \t]+(.+?)\s*$/);
     if (!match) return undefined;

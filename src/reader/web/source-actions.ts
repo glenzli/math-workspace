@@ -30,6 +30,7 @@ export interface ReaderSourceActionLabels {
     restoreFormula?: string;
     adaptingFormula?: string;
     comparePrevious?: string;
+    draftSource?: string;
 }
 
 export interface ReaderSourceActionsHost {
@@ -44,6 +45,7 @@ export interface ReaderSourceActionsHost {
     toggleFormulaLayout?(formula: ReaderFormula): Promise<void>;
     canCompare?(location: ReaderReferenceLocation): boolean;
     compare?(location: ReaderReferenceLocation, trigger: HTMLElement): void | Promise<void>;
+    rememberDraftSource?(location: ReaderReferenceLocation): void;
     labels(): ReaderSourceActionLabels;
 }
 
@@ -236,6 +238,12 @@ export class ReaderSourceActions {
                 startLine: selected.startLine,
                 endLine: selected.endLine
             };
+            if (labels.draftSource && this.host.rememberDraftSource) {
+                actions.append(this.iconButton('list-plus', labels.draftSource, () => {
+                    this.host.rememberDraftSource?.(referenceLocation);
+                    this.dismiss();
+                }));
+            }
             actions.append(this.referenceButton(async () => {
                 await this.host.reference(referenceLocation, selected.markdown);
                 this.dismiss();

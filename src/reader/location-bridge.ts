@@ -1,6 +1,7 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { mathWorkspaceStatePath } from './local-state';
+import type { ReaderMode } from './mode';
 
 const http = require('node:http');
 const nodeFs = require('node:fs');
@@ -14,6 +15,7 @@ export interface ReaderSourceLocation {
 
 export interface ReaderInstanceRecord {
     rootPath: string;
+    mode?: ReaderMode;
     url: string;
     token: string;
     pid: number;
@@ -81,7 +83,8 @@ export async function registerReaderInstance(
         pid: process.pid,
         updatedAt: new Date().toISOString()
     };
-    const instances = [next, ...state.instances.filter(item => item.url !== record.url && item.rootPath !== record.rootPath)]
+    const instances = [next, ...state.instances.filter(item => item.url !== record.url
+        && (item.rootPath !== record.rootPath || item.mode !== record.mode))]
         .slice(0, MAX_READER_INSTANCES);
     await writeState(stateFilePath, instances);
 }
@@ -134,10 +137,11 @@ function postLocation(record: ReaderInstanceRecord, location: ReaderSourceLocati
 export async function dispatchReaderLocation(
     rootPath: string,
     location: ReaderSourceLocation,
-    stateFilePath = defaultReaderInstancesPath()
+    stateFilePath = defaultReaderInstancesPath(),
+    mode?: ReaderMode
 ): Promise<ReaderLocationDispatch | undefined> {
     const state = await readState(stateFilePath);
-    const matching = state.instances.filter(item => item.rootPath === rootPath);
+    const matching = state.instances.filter(item => item.rootPath === rootPath && (!mode || item.mode === mode));
     const failed = new Set<string>();
     for (const record of matching) {
         try {

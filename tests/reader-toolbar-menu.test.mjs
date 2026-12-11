@@ -208,6 +208,7 @@ export async function readerToolbarHarness(options = {}) {
     await load('reader-popover.ts', './reader-popover');
     await load('reader-toolbar-menu.ts', './reader-toolbar-menu');
     await load('reader-uncommitted.ts', './reader-uncommitted');
+    await load('reader-revision-review.ts', './reader-revision-review');
     await load('reader-page-analysis.ts', './reader-page-analysis');
     await load('reader-search.ts', './reader-search');
     await load('reader-plain-navigation.ts', './reader-plain-navigation');
@@ -559,21 +560,22 @@ export async function testReaderToolbarMenu() {
     }
     assert.equal(menu.hidden, true);
     assert.deepEqual(menu.querySelectorAll('.reader-menu-heading').map(group => group.textContent), ['查阅', '审阅', '版本与出版', '设置']);
-    assert.equal(menu.querySelectorAll('button').length, 10, 'Every secondary action exists once, with no hidden duplicate action wiring.');
+    assert.equal(menu.querySelectorAll('button').length, 12, 'Every secondary action exists once, with no hidden duplicate action wiring.');
     for (const button of menu.querySelectorAll('.reader-menu-item')) { assert.ok(button.querySelector('svg')); assert.ok(button.querySelector('.reader-tool-name').textContent); }
     trigger('reference').focus(); key('Enter'); assertOpen('reference');
     assert.equal(document.activeElement.dataset.panel, 'definitions');
     key('ArrowDown'); assert.equal(document.activeElement.dataset.panel, 'symbols');
-    key('End'); assert.equal(document.activeElement.dataset.panel, 'symbols');
+    key('End'); assert.equal(document.activeElement.dataset.panel, 'relations');
     key('ArrowDown'); assert.equal(document.activeElement.dataset.panel, 'definitions', 'Down wraps to the first available item.');
-    key('ArrowUp'); assert.equal(document.activeElement.dataset.panel, 'symbols', 'Roving focus never enters an inactive category.');
+    key('ArrowUp'); assert.equal(document.activeElement.dataset.panel, 'relations', 'Roving focus never enters an inactive category.');
     key('Home'); assert.equal(document.activeElement.dataset.panel, 'definitions');
     assert.equal(menu.querySelectorAll('button').filter(button => button.tabIndex === 0).length, 1);
     key('Escape'); assert.equal(menu.hidden, true); assert.equal(document.activeElement, trigger('reference'));
-    key('ArrowUp'); assert.equal(document.activeElement.dataset.panel, 'symbols');
+    key('ArrowUp'); assert.equal(document.activeElement.dataset.panel, 'relations');
     const tab = key('Tab'); assert.equal(tab.defaultPrevented, false); assert.equal(menu.hidden, true); assert.equal(document.activeElement, trigger('reference'), 'Tab resumes normal document order at the category launcher.');
     click(trigger('reference')); click(trigger('review')); assertOpen('review');
-    assert.equal(document.activeElement.dataset.panel, 'propositions', 'Switching category focuses its first item.');
+    assert.equal(document.activeElement.dataset.panel, 'revision-review', 'Switching category focuses its first item.');
+    key('ArrowDown'); assert.equal(document.activeElement.dataset.panel, 'propositions');
     key('End'); assert.equal(document.activeElement.dataset.panel, 'symbol-audit');
     click(trigger('review')); assert.equal(menu.hidden, true, 'The active category toggles closed.');
     click(trigger('display')); key('End'); assert.equal(document.activeElement.id, 'reader-appearance');
@@ -604,6 +606,7 @@ export async function testReaderToolbarMenu() {
             assert.equal(find('#reader-menu-' + category).textContent, h.words[language][label]);
         }
         assert.equal(find('[data-panel="definitions"]').querySelector('.reader-tool-name').textContent, h.words[language].definitions);
+        assert.equal(find('[data-panel="revision-review"]').querySelector('.reader-tool-name').textContent, h.words[language].revisionReview);
         assert.equal(find('#reader-archive').querySelector('.reader-tool-name').textContent, h.words[language].versionHistory);
         assert.equal(find('#reader-publication').querySelector('.reader-tool-name').textContent, h.words[language].pdfPublication);
         assert.equal(menu.hidden, false, 'Translation updates the same open menu tree.');

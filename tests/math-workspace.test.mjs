@@ -8,6 +8,8 @@ import { testReaderPlainMode } from './reader-plain-mode.test.mjs';
 import { testReaderFrontMatter } from './reader-front-matter.test.mjs';
 import { testSymbolAuditNotation } from './symbol-audit.test.mjs';
 import { testReaderUncommitted } from './reader-uncommitted.test.mjs';
+import { testReaderRevisionReview } from './reader-revision-review.test.mjs';
+import { testReaderManuscriptRelations } from './reader-manuscript-relations.test.mjs';
 import { testReaderDocumentState } from './reader-document-state.test.mjs';
 import { testReaderDraftGroups } from './reader-draft-groups.test.mjs';
 import { testReaderDocumentHistory } from './reader-document-history.test.mjs';
@@ -2095,6 +2097,15 @@ async function testReaderMcpServer() {
         assert.equal(launch.structuredContent.pagePath, 'book1/01-foundations.md');
         assert.match(launch.structuredContent.url, /^http:\/\/127\.0\.0\.1:\d+\/\?path=book1%2F01-foundations\.md$/);
         assert.match(launch.content[0].text, /Codex's local browser/);
+        await fs.writeFile(path.join(root, 'README.md'), '# Reader MCP documentation\n');
+        const readme = await mcp.request('tools/call', { name: 'open', arguments: { projectRoot: rootPath, pagePath: 'README.md' } });
+        assert.equal(readme.isError, undefined, JSON.stringify(readme));
+        const readmeUrl = new URL(readme.structuredContent.url);
+        assert.equal(readmeUrl.searchParams.get('path'), 'README.md');
+        const readmeState = await (await fetch(readmeUrl.origin + '/api/state')).json();
+        assert.equal(readmeState.mode, 'reading');
+        assert.equal(readmeState.initialPagePath, 'README.md');
+        assert.equal((await (await fetch(new URL('/api/state', launch.structuredContent.url))).json()).mode, 'workspace');
 
         assert.equal(tools.tools.some(tool => tool.name === 'read_marks'), false);
         assert.ok(await fs.readFile(discussionMarksPath, 'utf8'), 'Existing mark data must remain untouched.');
@@ -2545,12 +2556,19 @@ async function testCodexFileHandler() {
     };
     const reader = await startReader(root, { env: readerEnv });
     const eventAbort = new AbortController();
+    let reading;
     try {
         const registry = JSON.parse(await fs.readFile(locationRegistryPath, 'utf8'));
         assert.equal(registry.instances.length, 1);
         assert.equal(registry.instances[0].rootPath, await fs.realpath(root));
         assert.equal(registry.instances[0].url, reader.url);
         assert.equal(typeof registry.instances[0].token, 'string');
+        const readme = path.join(root, 'README.md');
+        await fs.writeFile(readme, '# Reader location bridge documentation\n');
+        reading = await startReader(root, { env: readerEnv, projectPath: readme });
+        const openedReadme = await runCliAsync(root, ['codex-handler', 'open', JSON.stringify({ path: readme })], readerEnv);
+        assert.equal(openedReadme.status, 0, combinedOutput(openedReadme));
+        assert.ok(openedReadme.stdout.includes(reading.url+'/?path=README.md'), openedReadme.stdout);
 
         const unauthorized = await fetch(reader.url + '/api/open-location', {
             method: 'POST',
@@ -2588,6 +2606,7 @@ async function testCodexFileHandler() {
         assert.match(eventText, /"column":2/);
     } finally {
         eventAbort.abort();
+        if (reading) await stopReader(reading.child);
         await stopReader(reader.child);
     }
 
@@ -3080,6 +3099,8 @@ const tests = [
     ['Reader icon clarity and action tooltips', testReaderIconClarity],
     ['Reader category menus and keyboard navigation', testReaderToolbarMenu],
     ['Reader opt-in uncommitted manuscript markers', testReaderUncommitted],
+    ['Reader recent revision review across commits', testReaderRevisionReview],
+    ['Reader manuscript sources and explicit example relations', testReaderManuscriptRelations],
     ['Reader foreground prose and deferred page analysis', testReaderStartup],
     ['Plain Markdown Reader and workspace capability boundaries', testReaderPlainMode],
     ['Reader YAML front matter, titles, language and source locations', testReaderFrontMatter],
