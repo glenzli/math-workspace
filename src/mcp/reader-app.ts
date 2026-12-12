@@ -2,6 +2,7 @@ import * as path from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { resolveReaderTarget } from '../reader/open-target';
+import { isReadingMarkdownPath, readingMarkdownExtensions } from '../reader/reading-formats';
 import { ReaderAppGateway } from './reader-app-gateway';
 import { readerAppHtml } from './reader-app-html';
 import { readCodexThreadDirectory } from '../codex/thread-context';
@@ -22,7 +23,7 @@ export function registerReaderApp(server: McpServer, defaultRoot?: string): Read
             uri: RESOURCE_URI, mimeType: 'text/html;profile=mcp-app', text: await readerAppHtml(),
             _meta: {
                 ui: {
-                    csp: { frameDomains: ['blob:'], connectDomains: [], resourceDomains: ['data:', 'blob:', 'https://raw.githubusercontent.com'] },
+                    csp: { frameDomains: ['blob:'], connectDomains: [], resourceDomains: ['data:', 'blob:', 'https://raw.githubusercontent.com', 'https://img.shields.io'] },
                     prefersBorder: false
                 },
                 'openai/ui': { availableDisplayModes: ['inline', 'fullscreen'], preferredDisplayMode: 'fullscreen' },
@@ -52,14 +53,14 @@ export function registerReaderApp(server: McpServer, defaultRoot?: string): Read
         description: 'Read the explicitly selected local Markdown file in the native side panel.',
         inputSchema: { file: z.object({ name: z.string().max(4096), resourceUri: z.string().max(8192) }) },
         annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
-        _meta: { ui: { resourceUri: RESOURCE_URI }, 'openai/ui': { entrypoints: [{ type: 'file', extensions: ['.md'] }] } }
+        _meta: { ui: { resourceUri: RESOURCE_URI }, 'openai/ui': { entrypoints: [{ type: 'file', extensions: readingMarkdownExtensions }] } }
     }, async (_input, extra) => {
         const request = gateway.issueOpenRequest();
         try {
             const context = extra._meta?.['openai/resource'];
             const selected = context && typeof context === 'object' && !Array.isArray(context)
                 ? (context as Record<string, unknown>).path : undefined;
-            if (typeof selected !== 'string' || !path.isAbsolute(selected) || path.extname(selected).toLowerCase() !== '.md') {
+            if (typeof selected !== 'string' || !path.isAbsolute(selected) || !isReadingMarkdownPath(selected)) {
                 throw new Error('Choose a local Markdown file through the host file menu.');
             }
             const target = await resolveReaderTarget(selected);

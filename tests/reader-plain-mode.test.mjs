@@ -77,6 +77,8 @@ Inline $\alpha^2+\beta^2=1$ and \(x+y\).
         assert.match(rendered.html,/>7\.3 Reading mathematics</);assert.match(rendered.html,/#h-1111111111111111/);assert.match(rendered.html,/@h-2222222222222222/);
         assert.doesNotMatch(rendered.html,/class="formal-anchor|data-reader-lean-anchor|<script>/);assert.match(rendered.html,/data-reader-page="nested\/next.md"/);assert.match(rendered.html,/data-source-start-line/);
         testMarkdownAnchors(renderer);
+        testMarkdownHtmlImages(renderer);
+        testReadingMarkdownExtensions(renderer);
 
         h=await readerToolbarHarness({renderer});h.setRequestHandler((route,init)=>get(route,init?.headers));h.app.readingMarkdown=plain;h.app.markdown=renderer.createFormalRenderer();h.app.currentPath='notes.md';
         h.app.applyState({...state,language:'en'});h.app.page=page;h.app.renderArticle();h.app.updateDraftToolbarAvailability();
@@ -126,13 +128,83 @@ function testMarkdownAnchors(renderer) {
         assert.match(html, /<span id="reader-fragment-zh-cn"><\/span>/);
         assert.match(html, /<span id="reader-fragment-en"><\/span>/);
         assert.ok(html.includes(`id="reader-fragment-章节" href="?path=nested%2Fnext.md#${encodeURIComponent('小节')}"`));
-        assert.match(html, /href="https:\/\/example\.org\/">External link/);
+        assert.match(html, /href="https:\/\/example\.org\/"[^>]*>External link/);
         assert.ok(html.includes(`src="${remoteImage}" alt="Banner" referrerpolicy="no-referrer"`));
         assert.match(html, /<code>&lt;a id=&quot;code&quot;&gt;&lt;\/a&gt;<\/code>/);
         assert.doesNotMatch(html, /<a href="javascript:|<a id="unsupported"|id="reader-fragment-code"/);
         assert.match(html, /&lt;a href=&quot;javascript:void\(0\)&quot;&gt;/);
         assert.match(html, /&lt;a id=&quot;unsupported&quot; onclick=&quot;&quot;&gt;/);
     }
+}
+
+function testMarkdownHtmlImages(renderer) {
+    const source = [
+        '# Documentation',
+        '<p align="center">\n  <img src="assets/banner.webp" width="100%" alt="Banner &amp; notes">\n</p>',
+        '<a href="../README.md#english"><img src=./assets/thumb.webp width=240 height=120 /></a>',
+        '<p align=right><img src="https://example.org/banner.webp" title="Illustration" onerror="" style="display:none"></p>',
+        '`<img src="example.webp">`',
+        '```html\n<p align="center"><img src="example.webp"></p>\n```',
+        '<img src="javascript:void(0)">'
+    ].join('\n\n');
+    const options = { currentFilePath: 'docs/notes.md', labels: {}, pages: [], language: 'en' };
+    const reading = renderer.renderReadingDocument(renderer.createReadingRenderer(), source, options);
+    const formal = renderer.renderFormalDocument(renderer.createFormalRenderer(), source, options);
+    for (const [rendered, assetDirectory] of [[reading, 'docs%2Fassets'], [formal, 'assets']]) {
+        const { html } = rendered;
+        assert.match(html, /<p[^>]*align="center"[^>]*data-source-start-line="3" data-source-end-line="5">/);
+        assert.ok(html.includes(`<img src="/api/asset?path=${assetDirectory}%2Fbanner.webp" alt="Banner &amp; notes" width="100%" referrerpolicy="no-referrer">`));
+        assert.match(html, /href="\?path=README\.md#english" data-reader-page="README\.md"><img src="\/api\/asset\?path=docs%2Fassets%2Fthumb\.webp" alt="" width="240" height="120" referrerpolicy="no-referrer"><\/a>/);
+        assert.match(html, /<p[^>]*align="right"[^>]*><img src="https:\/\/example\.org\/banner\.webp" alt="" title="Illustration" referrerpolicy="no-referrer"><\/p>/);
+        assert.match(html, /<code>&lt;img src=&quot;example\.webp&quot;&gt;<\/code>/);
+        assert.match(html, /<code[^>]* class="language-html">&lt;p align=&quot;center&quot;&gt;&lt;img src=&quot;example\.webp&quot;&gt;&lt;\/p&gt;/);
+        assert.match(html, /&lt;img src=&quot;javascript:void\(0\)&quot;&gt;/);
+        assert.equal((html.match(/<img\b/g) || []).length, 3);
+    }
+}
+
+function testReadingMarkdownExtensions(renderer) {
+    const source = [
+        '<!-- Internal comment\n\n# Hidden heading\n-->',
+        '# API: 中文 `Code`',
+        '## API: 中文 `Code`',
+        '## API 中文 Code-1',
+        '[Next](guide.markdown#chapter) · [Section](#api-中文-code)',
+        '- [x] Finished\n  - [ ] Nested\n- Normal list item',
+        '> [!WARNING]\n> Keep **this paragraph**.\n>\n> Second paragraph.',
+        'Contact https://example.org/docs and cite this[^note] twice[^note].',
+        '[^note]: A **first** paragraph.\n\n    A second paragraph.',
+        '<div id="banner" align="center">\n\n<picture>\n  <source media="(prefers-color-scheme: dark)" srcset="dark.avif 480w, dark@2x.avif 960w" sizes="50vw">\n  <img src="light.webp" alt="Banner">\n</picture>\n\n</div>',
+        '<h2 id="custom">Raw HTML <kbd>Ctrl</kbd></h2>',
+        'Line<br>with H<sub>2</sub>O and x<sup>2</sup>. <!-- inline comment -->',
+        '</kbd> *Valid emphasis*.',
+        '<a href=https://example.org/ target="_blank">External</a>',
+        '```md\n<!-- fenced comment -->\n- [x] literal task\n```',
+        '<script type="text/plain">sample</script>'
+    ].join('\n\n');
+    const options = { currentFilePath: 'docs/README.md', labels: {}, pages: [], language: 'en' };
+    const { html } = renderer.renderReadingDocument(renderer.createReadingRenderer(), source, options);
+    const slugs = [...html.matchAll(/data-reader-slug="([^"]+)"/g)].map(([, slug]) => slug);
+    assert.deepEqual(slugs, ['api-中文-code', 'api-中文-code-1', 'api-中文-code-1-1', 'raw-html-ctrl']);
+    assert.match(html, /href="\?path=docs%2Fguide\.markdown#chapter" data-reader-page="docs\/guide\.markdown"/);
+    assert.match(html, /<li[^>]*class="reader-task-item"[^>]*>[\s\S]*?<input type="checkbox" disabled="" checked="">Finished/);
+    assert.match(html, /<input type="checkbox" disabled="">Nested/);
+    assert.match(html, /class="reader-alert reader-alert-warning"[^>]*>\s*<p class="reader-alert-title">Warning<\/p>/);
+    assert.match(html, /Keep <strong>this paragraph<\/strong>\.[\s\S]*Second paragraph/);
+    assert.match(html, /href="https:\/\/example\.org\/docs" target="_blank" rel="noopener noreferrer"/);
+    assert.match(html, /id="fnref1"/);
+    assert.match(html, /id="fnref1:1"/);
+    assert.match(html, /id="fn1"[\s\S]*A <strong>first<\/strong> paragraph\.[\s\S]*A second paragraph\.[\s\S]*href="#fnref1:1"/);
+    assert.match(html, /<div align="center" id="reader-fragment-banner">\s*<p[^>]*><picture>/);
+    assert.match(html, /<source sizes="50vw" media="\(prefers-color-scheme: dark\)" srcset="\/api\/asset\?path=docs%2Fdark\.avif 480w, \/api\/asset\?path=docs%2Fdark%402x\.avif 960w">/);
+    assert.match(html, /<h2 id="reader-fragment-custom"[^>]*>Raw HTML <kbd>Ctrl<\/kbd><\/h2>/);
+    assert.match(html, /Line<br>with H<sub>2<\/sub>O and x<sup>2<\/sup>/);
+    assert.match(html, /<em>Valid emphasis<\/em>/);
+    assert.doesNotMatch(html, /Hidden heading|Internal comment|inline comment|<script/);
+    assert.match(html, /&lt;!-- fenced comment --&gt;\n- \[x\] literal task/);
+
+    const formal = renderer.renderFormalDocument(renderer.createFormalRenderer(), source, options).html;
+    assert.doesNotMatch(formal, /reader-task-item|reader-alert|data-reader-slug|footnote-ref/);
 }
 
 async function testReadingFileProjects({resolveReaderTarget,startReaderServer,renderer,temporary,servers}){
@@ -143,6 +215,7 @@ async function testReadingFileProjects({resolveReaderTarget,startReaderServer,re
     await fs.writeFile(root+'/README.md','# Project home\n');await fs.writeFile(root+'/protocol/evaluation.md','# Protocol\n');
     await fs.writeFile(root+'/资料/a b.md','# Encoded path\n');
     await fs.writeFile(root+'/docs/images/diagram.svg','<svg xmlns="http://www.w3.org/2000/svg"/>');
+    await fs.writeFile(root+'/docs/manual.markdown','<!--\n# Hide this heading\n-->\n\nManual\n======\n');
     const target=await resolveReaderTarget(selected);
     assert.deepEqual(target,{rootPath:root,mode:'reading',pagePath:'docs/README.md'},'A selected file uses its Git project rather than its immediate folder.');
     assert.equal((await resolveReaderTarget(root+'/docs')).rootPath,root+'/docs','An explicitly selected folder retains its boundary.');
@@ -160,6 +233,15 @@ async function testReadingFileProjects({resolveReaderTarget,startReaderServer,re
     assert.notEqual((await get('/api/page?path=..%2Foutside.md')).status,200);
     assert(rendered.html.includes('/api/asset?path=docs%2Fimages%2Fdiagram.svg'),'Bare image paths are document-relative too.');
     assert.equal((await get('/api/asset?path=docs%2Fimages%2Fdiagram.svg')).status,200);
+    for (const [extension, mime] of [['.avif','image/avif'],['.bmp','image/bmp'],['.ico','image/x-icon']]) {
+        const filePath = 'docs/images/banner' + extension;
+        await fs.writeFile(root+'/'+filePath, 'image fixture');
+        const image = await get('/api/asset?path='+encodeURIComponent(filePath));
+        assert.equal(image.status, 200);
+        assert.equal(image.headers.get('content-type'), mime);
+    }
+    assert.deepEqual(await resolveReaderTarget(root+'/docs/manual.markdown'), {rootPath:root,mode:'reading',pagePath:'docs/manual.markdown'});
+    assert.equal((await (await get('/api/page?path=docs%2Fmanual.markdown')).json()).page.title, 'Manual');
     // Formal workspaces retain their established root-relative bare link convention.
     const formal=renderer.renderFormalDocument(renderer.createFormalRenderer(),'[Usage](usage.md)',{currentFilePath:'docs/README.md',labels:{},pages:[],language:'en'});
     assert.match(formal.html,/data-reader-page="usage.md"/);

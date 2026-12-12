@@ -1,4 +1,5 @@
 import * as path from 'node:path';
+import { readFileSync } from 'node:fs';
 import { build, defineConfig } from 'vite';
 import { copyPublicationPdfRuntime } from './src/publication/pdf-runtime';
 import { finalizeFormulaRuntime } from './src/reader/formula-runtime';
@@ -60,6 +61,11 @@ export default defineConfig({
         emptyOutDir: true,
         target: 'es2022',
         sourcemap: false,
-        minify: true
+        minify: true,
+        rollupOptions: {
+            output: {
+                banner: `/*! markdown-it-footnote\n${readFileSync(path.join(__dirname, 'node_modules/markdown-it-footnote/LICENSE'), 'utf8').trim()}\n*/`
+            }
+        }
     }
 });

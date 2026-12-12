@@ -56,8 +56,6 @@ npx math-workspace finish path/to/chapter.md
 
 Reader 提供书、卷、章节导航，当前页目录，定义与符号查询，以及从引用回到原文的定位。正文中的编号由当前结构生成，稳定标识负责让文件重排后的引用仍然指向原对象。
 
-在 Codex 里选中 Markdown 文件，或运行 `math-workspace open README.md`，Reader 会打开所选文件。已收录的正文和草稿在工作区中打开。README 等未收录的文件以阅读模式打开，保留数学排版和本地图片。
-
 ![Reader 中的书卷导航、数学正文与 Lean 标记](https://raw.githubusercontent.com/glenzli/math-workspace/main/media/readme/reader-overview.jpg)
 
 “显示”菜单可选择中文、英文界面和浅色、深色外观，也可自动跟随 Codex 或浏览器。界面语言与书稿语言独立，不改变书稿编号或 PDF 的语言。
@@ -69,6 +67,14 @@ Reader 提供书、卷、章节导航，当前页目录，定义与符号查询�
 - **习题与解答**：习题按章独立编号，提示与解答默认折叠；题目和跨文件解答支持双向跳转，导出保留完整内容。语法见[习题与解答](docs/usage.md#习题与解答)。
 - **交互图**：Reader 可在原位显示项目内的自包含 HTML 图，保留静态图切换与加载失败回退；Markdown 和 PDF 导出使用配套静态图片。
 - **创作阶段**：初稿、修订中、稳定稿使用统一图标；可记录里程碑和其后的内容变化。
+
+## 独立阅读 Markdown
+
+在 Codex 中选择用 Math Workspace 打开文件，或运行 `math-workspace open README.md`。已收录的正文和草稿在工作区中打开，普通 Markdown 在阅读模式中打开。
+
+阅读模式支持数学公式、本地图片、任务列表和提示块。可以浏览同一目录下的 Markdown 文件，并沿标题、脚注和跨文件链接跳转。
+
+![独立阅读模式中的文件导航、数学公式、提示块和任务列表](https://raw.githubusercontent.com/glenzli/math-workspace/main/media/readme/reading-mode.jpg)
 
 ## 审阅修订与查阅来源
 

@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import type { WorkspaceSnapshot, WorkspaceChange } from './workspace';
 import { readMarkdownFrontMatter } from './markdown-front-matter';
 import { readingDirectoryFilter } from './reading-ignore';
+import { isReadingMarkdownPath, readingMarkdownExtensions } from './reading-formats';
 const nodeFs = require('node:fs');
 const MAX_DOCUMENT_BYTES = 8 * 1024 * 1024;
 
@@ -17,7 +18,7 @@ export class PlainReaderSource {
     async start(): Promise<void> {
         if (this.initialPagePath) await this.loadPage(this.initialPagePath);
         else {
-            for (const candidate of ['README.md', 'readme.md', 'index.md']) {
+            for (const candidate of readingMarkdownExtensions.flatMap(extension => ['README', 'readme', 'index'].map(name => name + extension))) {
                 try { await this.loadPage(candidate); break; }
                 catch (error: any) { if (error.code !== 'ENOENT') throw error; }
             }
@@ -44,7 +45,7 @@ export class PlainReaderSource {
     }
     async loadPage(filePath: string): Promise<WorkspaceSnapshot> {
         if (this.closed) throw new Error('The Reader is closed.');
-        if (path.extname(filePath).toLowerCase() !== '.md') throw new Error('Reading mode opens Markdown files.');
+        if (!isReadingMarkdownPath(filePath)) throw new Error('Reading mode opens Markdown files.');
         const absolute = await this.safePath(filePath);
         if ((await fs.stat(absolute)).size > MAX_DOCUMENT_BYTES) throw new Error('The Markdown file exceeds the 8 MiB reading limit.');
         const content = await fs.readFile(absolute, 'utf8');
@@ -54,8 +55,12 @@ export class PlainReaderSource {
         const frontMatter = readMarkdownFrontMatter(content);
         let title = frontMatter?.title;
         if (!title) {
-            const heading = content.slice(frontMatter?.endOffset).replace(/^[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t]*\1[ \t]*$/gm, '').split(/\r?\n/).find(line => /^ {0,3}#\s+/.test(line));
-            title = heading?.replace(/^ {0,3}#\s+/, '').trim() || path.posix.basename(filePath, '.md');
+            const lines = content.slice(frontMatter?.endOffset)
+                .replace(/^[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t]*\1[ \t]*$/gm, '')
+                .replace(/<!--[\s\S]*?-->/g, '').split(/\r?\n/);
+            const heading = lines.find((line, index) => /^ {0,3}#\s+/.test(line)
+                || /^ {0,3}\S/.test(line) && /^ {0,3}=+\s*$/.test(lines[index + 1] || ''));
+            title = heading?.replace(/^ {0,3}#\s+|\s+#+\s*$/g, '').trim() || path.posix.parse(filePath).name;
         }
         const page = { filePath, title, kind: 'reading', documentMode: 'reading', displayHeading: title, frontMatter };
         const pages = [...this.snapshot.state.pages.filter((item: any) => item.filePath !== filePath), page];
@@ -73,7 +78,7 @@ export class PlainReaderSource {
         relative = path.relative(this.rootPath, folder).split(path.sep).join('/');
         const included = await readingDirectoryFilter(this.rootPath, relative);
         const visible = entries.filter(item => !item.name.startsWith('.') && item.name !== 'node_modules' && item.name !== 'out' && item.name !== 'dist'
-            && (item.isDirectory() || item.isFile() && item.name.toLowerCase().endsWith('.md')) && included(item.name, item.isDirectory()));
+            && (item.isDirectory() || item.isFile() && isReadingMarkdownPath(item.name)) && included(item.name, item.isDirectory()));
         if (visible.length > 500) throw new Error('This folder has more than 500 reading entries. Choose a smaller folder.');
         return { directory: relative, entries: visible.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name)).map(item => ({
             path: [relative, item.name].filter(Boolean).join('/'), name: item.name, directory: item.isDirectory() })) };

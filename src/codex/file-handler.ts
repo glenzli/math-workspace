@@ -1,6 +1,7 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { resolveReaderTarget } from '../reader/open-target';
+import { isReadingMarkdownPath } from '../reader/reading-formats';
 import { dispatchReaderLocation, type ReaderLocationDispatch, type ReaderSourceLocation } from '../reader/location-bridge';
 import type { ReaderMode } from '../reader/mode';
 
@@ -195,7 +196,7 @@ async function openInput(rawInput: string, cliPath: string): Promise<void> {
     if (typeof input.path !== 'string' || !path.isAbsolute(input.path)) {
         throw new Error('Codex file input must contain an absolute path.');
     }
-    if (path.extname(input.path).toLowerCase() !== '.md') {
+    if (!isReadingMarkdownPath(input.path)) {
         throw new Error('Math Workspace opens Markdown source locations only.');
     }
     let canonicalPath: string;

@@ -371,6 +371,11 @@ export function readerExpansionTarget(): 'fullscreen' | 'browser' {
     return context.displayMode === 'fullscreen' || context.availableDisplayModes && !context.availableDisplayModes.includes('fullscreen') ? 'browser' : 'fullscreen';
 }
 
+export async function openReaderLink(url: string): Promise<void> {
+    if (host?.openai?.openExternal) await host.openai.openExternal({ href: url });
+    else await request('ui/open-link', { url });
+}
+
 export async function expandReader(position: { pagePath?: string; scrollTop?: number } = {}): Promise<'fullscreen' | 'browser'> {
     if (readerExpansionTarget() === 'fullscreen') {
         const result = host?.openai?.requestDisplayMode
@@ -391,8 +396,7 @@ export async function expandReader(position: { pagePath?: string; scrollTop?: nu
     if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || url.username || url.password) throw new Error('Invalid local Reader URL.');
     const scroll = position.scrollTop ?? saved.scrollTop;
     if (scroll && scroll > 0) url.searchParams.set('readerScroll', String(scroll));
-    if (host?.openai?.openExternal) await host.openai.openExternal({ href: url.href });
-    else await request('ui/open-link', { url: url.href });
+    await openReaderLink(url.href);
     return 'browser';
 }
 

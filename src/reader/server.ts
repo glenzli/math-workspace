@@ -68,6 +68,8 @@ const READER_CONTENT_SECURITY_POLICY = [
     "frame-ancestors 'self'"
 ].join('; ');
 const MIME_TYPES: Record<string, string> = {
+    '.avif': 'image/avif',
+    '.bmp': 'image/bmp',
     '.css': 'text/css; charset=utf-8',
     '.gif': 'image/gif',
     '.html': 'text/html; charset=utf-8',
@@ -83,6 +85,7 @@ const MIME_TYPES: Record<string, string> = {
     '.woff': 'font/woff',
     '.woff2': 'font/woff2'
 };
+const IMAGE_EXTENSIONS = new Set(['.avif', '.bmp', '.gif', '.ico', '.jpeg', '.jpg', '.png', '.svg', '.webp']);
 
 export interface FormalReaderServerOptions {
     rootPath?: string;
@@ -413,7 +416,7 @@ async function sendWorkspaceAsset(response: any, workspace: { rootPath: string }
         return;
     }
     const extension = path.extname(absolutePath).toLowerCase();
-    if (!['.gif', '.jpeg', '.jpg', '.png', '.svg', '.webp'].includes(extension)) {
+    if (!IMAGE_EXTENSIONS.has(extension)) {
         sendText(response, 403, 'Only local image assets are available to Math Workspace.');
         return;
     }
@@ -715,7 +718,7 @@ export async function startReaderServer(options: FormalReaderServerOptions): Pro
                 }
                 if (url.pathname === '/api/asset') {
                     const filePath = url.searchParams.get('path') || '';
-                    if (!['.gif', '.jpeg', '.jpg', '.png', '.svg', '.webp'].includes(path.extname(filePath).toLowerCase())) { sendText(response, 403, 'Only local images are available.'); return; }
+                    if (!IMAGE_EXTENSIONS.has(path.extname(filePath).toLowerCase())) { sendText(response, 403, 'Only local images are available.'); return; }
                     const bound = workspace, absolute = await bound.safePath(filePath);
                     if ((await fs.stat(absolute)).size > 8 * 1024 * 1024) { sendText(response, 413, 'The local image exceeds the reading limit.'); return; }
                     const bytes = await fs.readFile(absolute);

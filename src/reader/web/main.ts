@@ -3,10 +3,10 @@ import { readerLabel, readerText, readerAttribute, refreshReaderLabels, readerWo
 import { revealExerciseTarget } from './reader-exercises';
 import './styles.css';
 import { readerFetch, readerEvents, isReaderEmbedded } from './reader-route';
-import { initializeReaderHost, isReaderPageRestored, expandReader, readerExpansionTarget, subscribeReaderHostContext, subscribeReaderLaunch, readerHistory, readerSearch, canReferenceReaderInConversation, referenceReaderInConversation, type ReaderEvents, type ReaderLaunchEvent } from './reader-host';
+import { initializeReaderHost, isReaderPageRestored, expandReader, openReaderLink, readerExpansionTarget, subscribeReaderHostContext, subscribeReaderLaunch, readerHistory, readerSearch, canReferenceReaderInConversation, referenceReaderInConversation, type ReaderEvents, type ReaderLaunchEvent } from './reader-host';
 import { readerReference } from './reader-references';
 import { mountReaderAssets } from './reader-assets';
-import { readerAnchorPrefix } from './reader-markdown-anchors';
+import { readerAnchorPrefix } from './reader-markdown-html';
 import { mountReaderEmbeddedView, readerViewStateChanged } from './reader-embed';
 import { mountReaderFigures } from './reader-figures';
 import { mountReaderFormulaLayout, type ReaderFormulaLayout } from './reader-formula-layout';
@@ -724,6 +724,7 @@ function storedExpandedDraftCollections(): Set<string> {
 class ReaderApplication {
     private disposeFigures: () => void = () => {};
     private disposeAssets: () => void = () => {};
+    private stopFollowingAnchor?: () => void;
     private formulaLayout: ReaderFormulaLayout | undefined;
     private readonly root = document.getElementById('reader-app') as HTMLElement;
     private readonly markdown = createFormalRenderer();
@@ -738,7 +739,7 @@ class ReaderApplication {
     private selectionAnchorPath = '';
     private navigationContextMenu: HTMLElement | undefined;
     private navigationContextMenuCleanup: (() => void) | undefined;
-    private historyPaths: string[] = [];
+    private pageHistory: { filePath: string; anchor?: string }[] = [];
     private historyIndex = -1;
     private pageRequestId = 0;
     private fontSize = storedFontSize();
@@ -797,6 +798,7 @@ class ReaderApplication {
         const initialView = queryView();
         const initialScroll = Number(new URLSearchParams(readerSearch()).get('readerScroll')) || 0;
         const initialLocation = querySourceLocation();
+        const initialAnchor = this.readingOnly && !isReaderEmbedded() ? window.location.hash?.slice(1) : '';
         const requestedPath = queryPath() || this.state?.initialPagePath || '';
         const requested = this.pageForPath(requestedPath);
         const initialPath = this.readingOnly ? (requestedPath || this.defaultPagePath()) : requested && (!isReaderPageRestored() || requested.documentMode !== 'draft')
@@ -816,8 +818,8 @@ class ReaderApplication {
         }
         this.selectedPagePaths = [initialPath];
         this.selectionAnchorPath = initialPath;
-        await this.openPage(initialPath, 'replace', '', false, initialLocation);
-        if (!isReaderEmbedded() && requested?.filePath === initialPath && !initialLocation && Number.isFinite(initialScroll) && initialScroll > 0) this.main.scrollTop = initialScroll;
+        await this.openPage(initialPath, 'replace', initialAnchor, false, initialLocation);
+        if (!isReaderEmbedded() && requested?.filePath === initialPath && !initialLocation && !initialAnchor && Number.isFinite(initialScroll) && initialScroll > 0) this.main.scrollTop = initialScroll;
         if (initialView === 'symbol-audit-report') await this.openSymbolAuditReport('replace');
     }
 
@@ -1202,7 +1204,7 @@ class ReaderApplication {
         }
         this.pageRequestId++;
         this.page = undefined; this.currentPath = '';
-        this.historyPaths = []; this.historyIndex = -1;
+        this.pageHistory = []; this.historyIndex = -1;
         this.selectedPagePaths = []; this.selectionAnchorPath = '';
         this.article.replaceChildren(); this.pageTitle.replaceChildren();
         this.root.querySelector('.reader-shell')?.classList.remove('is-project-launcher');
@@ -1344,7 +1346,7 @@ class ReaderApplication {
             this.root.querySelector('.reader-shell')?.classList.remove('is-project-launcher');
             this.page = undefined;
             this.currentPath = '';
-            this.historyPaths = [];
+            this.pageHistory = [];
             this.historyIndex = -1;
             readerHistory('replace', {}, window.location.pathname);
             await this.openInitialPage();
@@ -1929,12 +1931,12 @@ class ReaderApplication {
             this.currentPath = filePath;
             if (this.readingOnly && window.innerWidth <= 700) this.setNavigationCollapsed(true, false);
             this.fullSearch?.contextChanged();
-            this.updateHistory(filePath, effectiveHistoryMode, sourceLocation);
+            this.updateHistory(filePath, effectiveHistoryMode, sourceLocation, this.readingOnly ? anchor : '');
             this.renderNavigation((this.root.querySelector('#reader-page-filter') as HTMLInputElement).value);
             this.renderArticle();
             this.updateDraftToolbarAvailability();
             if (anchor) {
-                window.requestAnimationFrame(() => this.scrollToAnchor(anchor));
+                window.requestAnimationFrame(() => { if (requestId === this.pageRequestId) this.scrollToAnchor(anchor); });
             } else if (sourceLocation) {
                 window.requestAnimationFrame(() => {
                     if (requestId === this.pageRequestId) this.scrollToSourceLocation(sourceLocation);
@@ -1950,33 +1952,35 @@ class ReaderApplication {
         }
     }
 
-    private updateHistory(filePath: string, mode: 'push' | 'replace' | 'pop', sourceLocation?: ReaderSourceLocation): void {
+    private updateHistory(filePath: string, mode: 'push' | 'replace' | 'pop', sourceLocation?: ReaderSourceLocation, anchor = ''): void {
         const query = new URLSearchParams({ path: filePath });
         if (sourceLocation) {
             query.set('line', String(sourceLocation.line));
             if (sourceLocation.column) query.set('column', String(sourceLocation.column));
         }
-        const url = `?${query.toString()}`;
-        if (mode === 'push' && this.historyPaths[this.historyIndex] !== filePath) {
-            this.historyPaths = this.historyPaths.slice(0, this.historyIndex + 1);
-            this.historyPaths.push(filePath);
-            this.historyIndex = this.historyPaths.length - 1;
-            readerHistory('push', { filePath }, url);
+        const url = `?${query}${anchor ? '#' + anchor : ''}`;
+        const entry = { filePath, anchor }, previous = this.pageHistory[this.historyIndex];
+        if (mode === 'push' && (previous?.filePath !== filePath || previous.anchor !== anchor)) {
+            this.pageHistory = this.pageHistory.slice(0, this.historyIndex + 1);
+            this.pageHistory.push(entry);
+            this.historyIndex = this.pageHistory.length - 1;
+            readerHistory('push', { filePath, readerHistoryIndex: this.historyIndex }, url);
         } else if (mode === 'replace') {
             if (this.historyIndex < 0) {
-                this.historyPaths = [filePath];
+                this.pageHistory = [entry];
                 this.historyIndex = 0;
             } else {
-                this.historyPaths[this.historyIndex] = filePath;
+                this.pageHistory[this.historyIndex] = entry;
             }
-            readerHistory('replace', { filePath }, url);
+            readerHistory('replace', { filePath, readerHistoryIndex: this.historyIndex }, url);
         }
         (this.root.querySelector('#reader-back') as HTMLButtonElement).disabled = this.historyIndex <= 0;
-        (this.root.querySelector('#reader-forward') as HTMLButtonElement).disabled = this.historyIndex >= this.historyPaths.length - 1;
+        (this.root.querySelector('#reader-forward') as HTMLButtonElement).disabled = this.historyIndex >= this.pageHistory.length - 1;
     }
 
     private renderArticle(): void {
         if (!this.page || !this.state) return;
+        this.stopFollowingAnchor?.();
         const restoreTitleFocus = this.titleNavigationHasFocus();
         if (this.toolbarPanel?.isActive('chapters')) this.toolbarPanel.close();
         this.clearSourceLocationHighlight?.();
@@ -2103,12 +2107,34 @@ class ReaderApplication {
     }
 
     private scrollToAnchor(anchor: string): void {
+        this.stopFollowingAnchor?.();
         let id = anchor.replace(/^#/, '');
         try { id = decodeURIComponent(id); } catch { /* Use the literal fragment if its escaping is malformed. */ }
+        if (!id) return;
         const target = this.article.querySelector('#' + CSS.escape(id)) ||
-            this.article.querySelector('#' + CSS.escape(readerAnchorPrefix + id));
+            this.article.querySelector('#' + CSS.escape(readerAnchorPrefix + id)) ||
+            this.article.querySelector(`[data-reader-slug="${CSS.escape(id)}"]`);
+        if (!target) return;
         revealExerciseTarget(target);
-        target?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+        if (!this.readingOnly || typeof ResizeObserver !== 'function') {
+            target.scrollIntoView({ block: 'start', behavior: 'smooth' });
+            return;
+        }
+        // Images above a heading can acquire their dimensions after the initial jump.
+        const align = () => { if (target.isConnected) target.scrollIntoView({ block: 'start' }); };
+        align();
+        const observer = new ResizeObserver(align);
+        observer.observe(this.article);
+        const input = new AbortController();
+        const stop = () => {
+            observer.disconnect();
+            input.abort();
+            window.clearTimeout(timer);
+            this.stopFollowingAnchor = undefined;
+        };
+        const timer = window.setTimeout(stop, 2000);
+        for (const event of ['wheel', 'pointerdown', 'keydown']) window.addEventListener(event, stop, { signal: input.signal, capture: true, passive: true });
+        this.stopFollowingAnchor = stop;
     }
 
     private scrollToSourceLocation(location: ReaderSourceLocation): void {
@@ -2152,11 +2178,16 @@ class ReaderApplication {
             return;
         }
         const index = this.historyIndex + direction;
-        if (index < 0 || index >= this.historyPaths.length) return;
+        const entry = this.pageHistory[index];
+        if (!entry) return;
         this.historyIndex = index;
-        const path = this.historyPaths[index];
-        readerHistory('replace', { filePath: path }, '?path=' + encodeURIComponent(path));
-        void this.openPage(path, 'pop');
+        const { filePath, anchor } = entry;
+        readerHistory('replace', { filePath, readerHistoryIndex: index }, '?path=' + encodeURIComponent(filePath) + (anchor ? '#' + anchor : ''));
+        if (this.readingOnly && filePath === this.currentPath) {
+            if (anchor) this.scrollToAnchor(anchor);
+            else { this.stopFollowingAnchor?.(); this.main.scrollTop = 0; }
+            this.updateHistory(filePath, 'pop');
+        } else void this.openPage(filePath, 'pop', anchor);
     }
 
     private openPanel(view: string, trigger: HTMLElement): void {
@@ -2794,20 +2825,29 @@ class ReaderApplication {
                 this.updateFontSize(this.fontSize + Number(fontSizeButton.dataset.fontSize));
                 return;
             }
-            const link = target.closest<HTMLAnchorElement>('a[data-reader-page], a[data-formal-ref]');
+            const link = target.closest<HTMLAnchorElement>('a[data-reader-page], a[data-formal-ref]')
+                || (this.readingOnly ? target.closest<HTMLAnchorElement>('#reader-article a[href]') : null);
             if (!link) return;
-            const filePath = link.dataset.readerPage;
+            const href = link.getAttribute('href') || '';
+            if (this.readingOnly && isReaderEmbedded() && /^https?:/i.test(href)) {
+                event.preventDefault();
+                void openReaderLink(link.href).catch(error => this.reportLive(String(error)));
+                return;
+            }
+            const filePath = link.dataset.readerPage || (this.readingOnly && href.startsWith('#') ? this.currentPath : '');
             if (!filePath) return;
+            if (!isReaderEmbedded() && (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return;
             event.preventDefault();
             if (link.closest('.reader-lean-review')) this.leanReview.close(false);
             const anchor = link.hash.replace(/^#/, '');
             if (filePath === this.currentPath && anchor) {
+                if (this.readingOnly) this.updateHistory(filePath, 'push', undefined, anchor);
                 this.scrollToAnchor(anchor);
                 return;
             }
-            void this.openPage(filePath, 'push', anchor);
+            void this.openPage(filePath, 'push', anchor).catch(error => this.reportLive(String(error)));
         });
-        window.addEventListener('popstate', () => {
+        window.addEventListener('popstate', event => {
             const filePath = queryPath();
             if (!filePath) return;
             if (queryView() === 'symbol-audit-report') {
@@ -2818,7 +2858,14 @@ class ReaderApplication {
                 }
                 return;
             }
-            void this.openPage(filePath, 'pop');
+            const index = event.state?.readerHistoryIndex;
+            if (this.pageHistory[index]?.filePath === filePath) this.historyIndex = index;
+            const anchor = this.readingOnly ? window.location.hash?.slice(1) : '';
+            if (this.readingOnly && filePath === this.currentPath) {
+                if (anchor) this.scrollToAnchor(anchor);
+                else { this.stopFollowingAnchor?.(); this.main.scrollTop = 0; }
+                this.updateHistory(filePath, 'pop');
+            } else void this.openPage(filePath, 'pop', anchor);
         });
         (this.root.querySelector('#reader-back') as HTMLButtonElement).addEventListener('click', () => this.navigateHistory(-1));
         (this.root.querySelector('#reader-forward') as HTMLButtonElement).addEventListener('click', () => this.navigateHistory(1));

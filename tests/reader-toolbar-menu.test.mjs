@@ -231,7 +231,7 @@ export async function readerToolbarHarness(options = {}) {
     const app = Object.create(ReaderApplication.prototype); app.root = document.createElement('main'); document.body.append(app.root);
     app.state = { language: 'zh', projectId: 'project-a', revision: 1, pages: [], definitions: [] };
     app.currentPath = 'book/01.md'; app.fontSize = 18; app.sourceLineNumbersVisible = false;
-    app.historyPaths = []; app.historyIndex = -1; app.pageRequestId = 0; app.selectedPagePaths = [];
+    app.pageHistory = []; app.historyIndex = -1; app.pageRequestId = 0; app.selectedPagePaths = [];
     app.disposeFigures = () => {}; app.disposeAssets = () => {}; app.expandedDraftCollections = new Set();
     app.buildShell(); app.installHandlers(); app.updateToolbarLabels();
     const populated = [];
@@ -444,7 +444,7 @@ async function titleNavigationContract() {
             }
         }
 
-        mount(current); app.historyPaths = [current.filePath]; app.historyIndex = 0;
+        mount(current); app.pageHistory = [{ filePath: current.filePath }]; app.historyIndex = 0;
         const requests = [];
         app.fetchJson = async route => {
             requests.push(route);
@@ -456,7 +456,7 @@ async function titleNavigationContract() {
         const previousTitle = find('[data-title-navigation]'); click(previousTitle);
         rows().find(row => row.dataset.chapterPath === last.filePath).focus(); key('Enter'); await drain();
         assert.equal(find('.reader-toolbar-panel'), null); assert.equal(app.currentPath, last.filePath);
-        assert.deepEqual(Array.from(app.historyPaths), [current.filePath, last.filePath]);
+        assert.deepEqual(Array.from(app.pageHistory, entry => entry.filePath), [current.filePath, last.filePath]);
         assert.equal(h.historyEvents.at(-1).mode, 'push'); assert.equal(h.historyEvents.at(-1).state.filePath, last.filePath);
         assert.deepEqual(requests, ['/api/page?path=' + encodeURIComponent(last.filePath)]);
         assert.notEqual(find('[data-title-navigation]'), previousTitle); assert.equal(document.activeElement, find('[data-title-navigation]'), 'Selecting a chapter focuses its new connected title after the normal history navigation.');

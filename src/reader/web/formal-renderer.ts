@@ -1,12 +1,12 @@
-import { readerRoute } from './reader-route';
-import { isReaderApp } from './reader-host';
-import { emptyReaderImage } from './reader-assets';
+import { installWorkspaceAssetRule } from './reader-assets';
+import { isReadingMarkdownPath } from '../reading-formats';
 import { FORMAL_TYPE_PATTERN, stripSolutionAssociation, stripExampleEndMarkers } from '../../../packages/core/src/formal-kinds';
 import { MarkdownFence } from '../../../packages/core/src/markdown-fence';
 import { isPageLabelType } from '../../../packages/core/src/page-structure';
 import { installExerciseRules } from './reader-exercises';
 import { installMarkdownDetails } from '../../markdown/details';
-import { installReaderMarkdownAnchors } from './reader-markdown-anchors';
+import { installReaderMarkdownHtml } from './reader-markdown-html';
+import { installReadingMarkdown } from './reader-reading-markdown';
 import MarkdownIt from 'markdown-it';
 import { installInteractiveFigureRule } from './reader-figures';
 import { installFigureCaptionRule } from '../../figures/captions';
@@ -573,25 +573,8 @@ function installFormalRules(markdown: MarkdownIt): void {
     }
 }
 
-function installWorkspaceAssetRule(markdown: MarkdownIt, resolvePath = resolveReaderPath): void {
-    const defaultImage = markdown.renderer.rules.image
-        || ((tokens: any[], index: number, options: any, _env: any, self: any) => self.renderToken(tokens, index, options));
-    markdown.renderer.rules.image = (tokens: any[], index: number, options: any, env: any, self: any) => {
-        const token = tokens[index];
-        const source = token.attrGet('src') || '';
-        if (source && !/^(?:[a-z][a-z0-9+.-]*:|#|\/\/)/i.test(source)) {
-            const route = readerRoute('/api/asset?path=' + encodeURIComponent(resolvePath(source, env.readerCurrentFilePath || '')));
-            token.attrSet('src', isReaderApp() ? emptyReaderImage : route);
-            if (isReaderApp()) token.attrSet('data-reader-asset', route);
-        } else if (/^https:/i.test(source)) {
-            token.attrSet('referrerpolicy', 'no-referrer');
-        }
-        return defaultImage(tokens, index, options, env, self);
-    };
-}
-
 function installWorkspaceLinkRule(markdown: MarkdownIt, resolvePath = resolveReaderPath): void {
-    installReaderMarkdownAnchors(markdown);
+    const readingOnly = resolvePath === resolveReadingPath;
     const defaultLinkOpen = markdown.renderer.rules.link_open
         || ((tokens: any[], index: number, options: any, _env: any, self: any) => self.renderToken(tokens, index, options));
     markdown.renderer.rules.link_open = (tokens: any[], index: number, options: any, env: any, self: any) => {
@@ -600,13 +583,17 @@ function installWorkspaceLinkRule(markdown: MarkdownIt, resolvePath = resolveRea
         if (href.startsWith('#') && href.length > 1 && env.readerCurrentFilePath) {
             token.attrSet('data-reader-page', env.readerCurrentFilePath);
         }
+        if (readingOnly && /^(?:https?:)?\/\//i.test(href)) {
+            token.attrSet('target', '_blank');
+            token.attrSet('rel', 'noopener noreferrer');
+        }
         if (!href || /^(?:[a-z][a-z0-9+.-]*:|#|\/\/)/i.test(href)) {
             return defaultLinkOpen(tokens, index, options, env, self);
         }
         const hashIndex = href.indexOf('#');
         const rawPath = hashIndex >= 0 ? href.slice(0, hashIndex) : href;
         const filePath = resolvePath(rawPath, env.readerCurrentFilePath || '');
-        if (!/\.md$/i.test(filePath)) {
+        if (!(readingOnly ? isReadingMarkdownPath(filePath) : /\.md$/i.test(filePath))) {
             return defaultLinkOpen(tokens, index, options, env, self);
         }
         const fragment = hashIndex >= 0 ? href.slice(hashIndex) : '';
@@ -618,8 +605,10 @@ function installWorkspaceLinkRule(markdown: MarkdownIt, resolvePath = resolveRea
 
 /** Plain documents share math and local resources without formal syntax or exercise rewriting. */
 export function createReadingRenderer(): MarkdownIt {
-    const markdown = new MarkdownIt({ html: false, linkify: false, typographer: false });
+    const markdown = new MarkdownIt({ html: false, linkify: true, typographer: false });
     installMarkdownDetails(markdown);
+    installReaderMarkdownHtml(markdown, true);
+    installReadingMarkdown(markdown);
     installSourceBoundaryRule(markdown);
     installMathRules(markdown);
     installWorkspaceLinkRule(markdown, resolveReadingPath);
@@ -650,12 +639,13 @@ export function renderReadingDocument(markdown: MarkdownIt, source: string, opti
 export function createFormalRenderer(): MarkdownIt {
     const markdown = new MarkdownIt({ html: false, linkify: false, typographer: false });
     installMarkdownDetails(markdown);
+    installReaderMarkdownHtml(markdown);
     installSourceBoundaryRule(markdown);
     installMathRules(markdown);
     installFormalRules(markdown);
     installExerciseRules(markdown);
     installWorkspaceLinkRule(markdown);
-    installWorkspaceAssetRule(markdown);
+    installWorkspaceAssetRule(markdown, resolveReaderPath);
     installInteractiveFigureRule(markdown, resolveReaderPath);
     installFigureCaptionRule(markdown);
     return markdown;
