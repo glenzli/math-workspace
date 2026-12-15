@@ -207,6 +207,7 @@ export async function readerToolbarHarness(options = {}) {
     const icons = await load('reader-icons.ts', './reader-icons');
     await load('reader-popover.ts', './reader-popover');
     await load('reader-toolbar-menu.ts', './reader-toolbar-menu');
+    await load('reader-mermaid.ts', './reader-mermaid');
     await load('reader-uncommitted.ts', './reader-uncommitted');
     await load('reader-revision-review.ts', './reader-revision-review');
     await load('reader-page-analysis.ts', './reader-page-analysis');

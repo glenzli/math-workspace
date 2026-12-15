@@ -1,6 +1,8 @@
 import * as path from 'node:path';
 import { readFileSync } from 'node:fs';
-import { build, defineConfig } from 'vite';
+import { copyFile, mkdir, writeFile } from 'node:fs/promises';
+import { gzipSync } from 'node:zlib';
+import { build, defineConfig, transformWithEsbuild } from 'vite';
 import { copyPublicationPdfRuntime } from './src/publication/pdf-runtime';
 import { finalizeFormulaRuntime } from './src/reader/formula-runtime';
 
@@ -32,6 +34,28 @@ function publicationPdfRuntimePlugin() {
     };
 }
 
+function mermaidFramePlugin() {
+    let output = '';
+    return {
+        name: 'reader-mermaid-frame',
+        apply: 'build' as const,
+        configResolved(config: any) { output = path.resolve(config.root, config.build.outDir, 'mermaid'); },
+        async closeBundle() {
+            const packageRoot = path.join(__dirname, 'node_modules', 'mermaid');
+            const renderer = readFileSync(path.join(packageRoot, 'dist', 'mermaid.min.js'), 'utf8');
+            const bridgePath = path.join(__dirname, 'src', 'reader', 'web', 'reader-mermaid-frame.ts');
+            const { code } = await transformWithEsbuild(readFileSync(bridgePath, 'utf8'), bridgePath, { target: 'es2022' });
+            const script = `${renderer}\n${code}`.replace(/<\/script/gi, '<\\/script');
+            const html = `<!doctype html>\n<html><head><meta charset="utf-8"><title>Mermaid renderer</title></head>\n<body><script>${script}</script></body></html>\n`;
+            await mkdir(output, { recursive: true });
+            await Promise.all([
+                writeFile(path.join(output, 'frame.html.gz'), gzipSync(html)),
+                ...['LICENSE', 'THIRD_PARTY_NOTICES'].map(name => copyFile(path.join(packageRoot, name), path.join(output, name)))
+            ]);
+        }
+    };
+}
+
 function manuscriptRelationsPanelPlugin() {
     let output = '';
     return {
@@ -55,7 +79,7 @@ export default defineConfig({
     base: './',
     // The native panel embeds this bundle. Keep unique license notices in one place.
     esbuild: { legalComments: 'eof' },
-    plugins: [publicationPdfRuntimePlugin(), formulaRuntimePlugin(), manuscriptRelationsPanelPlugin()],
+    plugins: [publicationPdfRuntimePlugin(), formulaRuntimePlugin(), manuscriptRelationsPanelPlugin(), mermaidFramePlugin()],
     build: {
         outDir: path.resolve(__dirname, 'out/reader'),
         emptyOutDir: true,

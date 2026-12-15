@@ -31,6 +31,17 @@ The short version:
 
 Plain and formal reading support `<details>` / `<summary>` disclosure blocks, including nesting and the boolean `open` attribute for initially expanded content. Put tags on their own lines and leave a blank line after `</summary>`; the body continues to render Markdown, formulas, and formal references. Following a reference reveals the containing disclosures, and PDF output retains the summary title and complete body. This does not enable other HTML tags, and other tag attributes are discarded.
 
+Reader renders `mermaid` fences in ordinary Markdown and workspace manuscripts. It loads the bundled full Mermaid engine on demand and draws static diagrams locally. The engine supports flowcharts, sequence diagrams, mind maps, architecture diagrams, and the ELK layout. Use `$$...$$` for math in flowchart and sequence diagram labels. Reader displays the source in place if rendering fails. Markdown exports preserve the fence, and publication PDFs display it as a code block.
+
+````markdown
+```mermaid
+flowchart LR
+  Draft[Draft] --> Review{Approved?}
+  Review -->|Yes| Publish[Publish]
+  Review -->|No| Draft
+```
+````
+
 Draft with temporary IDs:
 
 ```markdown
@@ -1224,6 +1235,17 @@ local engine is installed.
 ## 核心语法
 
 普通阅读和 formal 阅读均支持 `<details>` / `<summary>` 折叠区块，包括嵌套和表示默认展开的 `open` 属性。建议将标签独占一行，并在 `</summary>` 后留空行；内部仍按 Markdown、公式和正式引用渲染。引用跳转会展开包含目标的区块，PDF 导出保留摘要标题及全部正文。其他 HTML 标签不会因此开放，标签上的其他属性不保留。
+
+普通 Markdown 和工作区文稿都可在 Reader 中使用 `mermaid` 围栏。遇到图块时，Reader 按需加载随包提供的 Mermaid 完整版，在本机绘制静态图。它支持流程图、时序图、思维导图、架构图和 ELK 布局。流程图和时序图的标签可用 `$$...$$` 排版公式。渲染失败时原处显示源码。Markdown 导出保留围栏，出版 PDF 将围栏作为代码块排版。
+
+````markdown
+```mermaid
+flowchart LR
+  Draft[起草] --> Review{审阅通过？}
+  Review -->|是| Publish[发布]
+  Review -->|否| Draft
+```
+````
 
 写作时先使用临时 ID：
 

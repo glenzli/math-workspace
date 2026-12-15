@@ -563,12 +563,19 @@ function installFormalRules(markdown: MarkdownIt): void {
             }
         }
     });
+}
 
+function installSourceMappedCode(markdown: MarkdownIt): void {
     for (const kind of ['fence', 'code_block']) {
         const render = markdown.renderer.rules[kind]!;
         markdown.renderer.rules[kind] = (tokens, index, options, env, self) => {
-            const html = render(tokens, index, options, env, self), range = tokens[index].map;
-            return range ? html.replace(/^<pre\b/, `<pre data-source-start-line="${range[0] + 1}" data-source-end-line="${range[1]}"`) : html;
+            const token = tokens[index];
+            const range = token.map ? ` data-source-start-line="${token.map[0] + 1}" data-source-end-line="${token.map[1]}"` : '';
+            if (kind === 'fence' && /^mermaid(?:\s|$)/i.test(markdown.utils.unescapeAll(token.info).trim())) {
+                return `<div class="reader-mermaid"${range}><pre><code class="language-mermaid">${markdown.utils.escapeHtml(token.content)}</code></pre></div>\n`;
+            }
+            const html = render(tokens, index, options, env, self);
+            return range ? html.replace(/^<pre\b/, `<pre${range}`) : html;
         };
     }
 }
@@ -621,13 +628,7 @@ export function createReadingRenderer(): MarkdownIt {
             }
         }
     });
-    for (const kind of ['fence', 'code_block']) {
-        const render = markdown.renderer.rules[kind]!;
-        markdown.renderer.rules[kind] = (tokens, index, options, env, self) => {
-            const html = render(tokens, index, options, env, self), range = tokens[index].map;
-            return range ? html.replace(/^<pre\b/, `<pre data-source-start-line="${range[0] + 1}" data-source-end-line="${range[1]}"`) : html;
-        };
-    }
+    installSourceMappedCode(markdown);
     return markdown;
 }
 
@@ -643,6 +644,7 @@ export function createFormalRenderer(): MarkdownIt {
     installSourceBoundaryRule(markdown);
     installMathRules(markdown);
     installFormalRules(markdown);
+    installSourceMappedCode(markdown);
     installExerciseRules(markdown);
     installWorkspaceLinkRule(markdown);
     installWorkspaceAssetRule(markdown, resolveReaderPath);

@@ -79,6 +79,7 @@ Inline $\alpha^2+\beta^2=1$ and \(x+y\).
         testMarkdownAnchors(renderer);
         testMarkdownHtmlImages(renderer);
         testReadingMarkdownExtensions(renderer);
+        testMermaidFences(renderer);
 
         h=await readerToolbarHarness({renderer});h.setRequestHandler((route,init)=>get(route,init?.headers));h.app.readingMarkdown=plain;h.app.markdown=renderer.createFormalRenderer();h.app.currentPath='notes.md';
         h.app.applyState({...state,language:'en'});h.app.page=page;h.app.renderArticle();h.app.updateDraftToolbarAvailability();
@@ -205,6 +206,24 @@ function testReadingMarkdownExtensions(renderer) {
 
     const formal = renderer.renderFormalDocument(renderer.createFormalRenderer(), source, options).html;
     assert.doesNotMatch(formal, /reader-task-item|reader-alert|data-reader-slug|footnote-ref/);
+}
+
+function testMermaidFences(renderer) {
+    const source = [
+        '# Diagrams', '',
+        '```mermaid', 'flowchart LR', '  A["x < y & z"] --> B', '```', '',
+        '> ~~~MERMAID', '> sequenceDiagram', '>   A->>B: Hello', '> ~~~', '',
+        '```text', 'flowchart LR', '  A --> B', '```'
+    ].join('\n');
+    const options = { currentFilePath: 'diagrams.md', labels: {}, pages: [], language: 'en' };
+    for (const [create, render] of [[renderer.createReadingRenderer, renderer.renderReadingDocument],
+        [renderer.createFormalRenderer, renderer.renderFormalDocument]]) {
+        const { html } = render(create(), source, options);
+        assert.equal([...html.matchAll(/class="reader-mermaid"/g)].length, 2);
+        assert.match(html, /reader-mermaid" data-source-start-line="3" data-source-end-line="6"><pre><code class="language-mermaid">flowchart LR\n  A\[&quot;x &lt; y &amp; z&quot;\] --&gt; B/);
+        assert.match(html, /<blockquote[^>]*>\s*<div class="reader-mermaid" data-source-start-line="8" data-source-end-line="11"><pre><code class="language-mermaid">sequenceDiagram/);
+        assert.match(html, /<pre data-source-start-line="13" data-source-end-line="16"><code[^>]*class="language-text">flowchart LR/);
+    }
 }
 
 async function testReadingFileProjects({resolveReaderTarget,startReaderServer,renderer,temporary,servers}){

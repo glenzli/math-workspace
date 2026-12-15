@@ -93,6 +93,7 @@ export async function testReaderApps() {
         assert.doesNotMatch(resource.text, /<iframe[^>]+src="http:/);
         assert.ok(Buffer.byteLength(resource.text) < 1_900_000, 'The optional formula engine must stay outside the initial Reader resource.');
         assert.equal(resource.text.includes('Additional formula resources are unavailable.'), false, 'MathJax is fetched only by an explicit formula action.');
+        assert.doesNotMatch(resource.text, /__esbuild_esm_mermaid_nm/, 'Mermaid loads separately from the initial Reader resource.');
         const sidebarSeed = await client.callTool({ name: 'open_workspace', arguments: {} });
         assert.deepEqual(sidebarSeed._meta.reader, { launcher: false, projectRoot: await fs.realpath(roots[0]) });
         const threadSeed = await client.callTool({ name: 'open_reader', arguments: {} });
@@ -198,6 +199,16 @@ export async function testReaderApps() {
         assert.equal(readmeState.initialPagePath, 'README.md');
         assert.deepEqual(readmeState.pages.map(page => page.filePath), ['README.md']);
         assert.match((await json(first, '/api/page?path=README.md')).content, /Workspace README/);
+        const mermaid = await request(first, '/api/mermaid-frame?format=gzip');
+        assert.equal(mermaid.status, 200);
+        assert.equal(mermaid.headers['content-type'], 'application/gzip');
+        assert.match(mermaid.headers['content-security-policy'], /sandbox allow-scripts/);
+        assert.match(mermaid.headers['content-security-policy'], /connect-src 'none'/);
+        const frame = gunzipSync(Buffer.from(mermaid.body, 'base64')).toString('utf8');
+        assert.match(frame, /math-workspace-mermaid/);
+        assert.match(frame, /__esbuild_esm_mermaid_nm/);
+        assert.ok(frame.includes('architecture-beta'), 'The optional runtime includes the architecture renderer.');
+        assert.equal((await request(first, '/api/mermaid-frame', { method: 'POST' })).status, 405);
         await open(first, { ...readmeSeed._meta.reader, restoredPage: true });
         assert.equal((await json(first, '/api/state')).mode, 'workspace', 'Reopening the project uses its workspace even after reading its README.');
         await open(second, { projectRoot: roots[1] }); await open(launcher, { launcher: true });

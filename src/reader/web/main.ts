@@ -9,6 +9,7 @@ import { mountReaderAssets } from './reader-assets';
 import { readerAnchorPrefix } from './reader-markdown-html';
 import { mountReaderEmbeddedView, readerViewStateChanged } from './reader-embed';
 import { mountReaderFigures } from './reader-figures';
+import { mountReaderMermaid } from './reader-mermaid';
 import { mountReaderFormulaLayout, type ReaderFormulaLayout } from './reader-formula-layout';
 import { ReaderArchive } from './reader-archive';
 import { ReaderPublication } from './reader-publication';
@@ -723,6 +724,7 @@ function storedExpandedDraftCollections(): Set<string> {
 
 class ReaderApplication {
     private disposeFigures: () => void = () => {};
+    private disposeMermaid?: () => void;
     private disposeAssets: () => void = () => {};
     private stopFollowingAnchor?: () => void;
     private formulaLayout: ReaderFormulaLayout | undefined;
@@ -997,7 +999,8 @@ class ReaderApplication {
                 container.lang = this.state?.language || 'zh';
                 const figures = mountReaderFigures(container, () => this.uiLanguage);
                 const assets = mountReaderAssets(container);
-                return () => { figures(); assets(); };
+                const diagrams = mountReaderMermaid(container, readerPreferences);
+                return () => { figures(); assets(); diagrams(); };
             },
             locate: source => {
                 this.leanReview.close(false);
@@ -1115,7 +1118,7 @@ class ReaderApplication {
             this.updateInterfaceLanguage();
         });
         this.disposePreferences = disposePreferences;
-        window.addEventListener('pagehide', event => { if (!event.persisted) { disposePreferences(); this.plainNavigation?.reset(); } });
+        window.addEventListener('pagehide', event => { if (!event.persisted) { disposePreferences(); this.disposeMermaid?.(); this.plainNavigation?.reset(); } });
         this.updateToolbarLabels();
 
     }
@@ -1206,6 +1209,7 @@ class ReaderApplication {
         this.page = undefined; this.currentPath = '';
         this.pageHistory = []; this.historyIndex = -1;
         this.selectedPagePaths = []; this.selectionAnchorPath = '';
+        this.disposeMermaid?.();
         this.article.replaceChildren(); this.pageTitle.replaceChildren();
         this.root.querySelector('.reader-shell')?.classList.remove('is-project-launcher');
         this.applyState(event.state as ReaderState);
@@ -1254,6 +1258,7 @@ class ReaderApplication {
         this.pageAnalysis?.cancel();
         this.uncommitted?.bind();
         this.formulaLayout?.dispose();
+        this.disposeMermaid?.();
         const shell = this.root.querySelector('.reader-shell') as HTMLElement;
         shell.classList.add('is-project-launcher');
         this.article.replaceChildren();
@@ -2033,6 +2038,7 @@ class ReaderApplication {
         });
         this.page.formulas = rendered.formulas;
         this.disposeFigures();
+        this.disposeMermaid?.();
         this.disposeAssets();
         this.formulaLayout?.dispose();
         this.article.lang = frontMatter?.lang || this.state.language;
@@ -2041,6 +2047,7 @@ class ReaderApplication {
         this.renderFileChangeBadges();
         bindFormalInterfaceLabels(this.article, this.page.dependencyMarkers || {}, () => this.uiLanguage);
         this.disposeFigures = mountReaderFigures(this.article, () => this.uiLanguage);
+        this.disposeMermaid = mountReaderMermaid(this.article, readerPreferences, () => this.queueSourceLineNumberAlignment());
         this.disposeAssets = mountReaderAssets(this.article);
         this.mountArticleFormulaLayout();
         this.article.querySelectorAll<HTMLElement>('[data-source-start-line]').forEach(element => {
@@ -2698,6 +2705,7 @@ class ReaderApplication {
         if (requestId !== this.pageRequestId || page !== this.page || projectId !== this.state?.projectId) return;
         if (!status.report) return;
         this.formulaLayout?.dispose();
+        this.disposeMermaid?.();
         this.toolbarPanel.close();
         this.symbolAudit.dispose();
         this.symbolAuditReportOpen = true;

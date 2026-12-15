@@ -1,7 +1,7 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { readReaderSourceContext } from './source-context';
-import { sendInteractiveFigure } from '../figures/server';
+import { FIGURE_CSP, sendInteractiveFigure } from '../figures/server';
 import {
     buildRuntimeDefinitions,
     findSymbolsInMarkdown,
@@ -52,6 +52,7 @@ import { searchReaderDocuments } from './search';
 const http = require('node:http');
 const { URL } = require('node:url');
 const { createHash, randomBytes } = require('node:crypto');
+const { gunzipSync } = require('node:zlib');
 
 const STATIC_CACHE_CONTROL = 'no-cache';
 const API_CACHE_CONTROL = 'no-store';
@@ -387,6 +388,9 @@ async function sendStaticFile(response: any, staticRoot: string, requestPath: st
     if (/^manuscript-relations(?:\/|$)/i.test(toPosix(relativePath))) {
         sendText(response, 404, 'Manuscript panel assets use the bound Reader route.'); return;
     }
+    if (/^mermaid(?:\/|$)/i.test(toPosix(relativePath))) {
+        sendText(response, 404, 'Mermaid uses the isolated renderer route.'); return;
+    }
     const absolutePath = resolveWorkspacePath(staticRoot, relativePath);
     if (!absolutePath || !(await pathExists(absolutePath))) {
         sendText(response, 404, 'Math Workspace asset not found.');
@@ -405,6 +409,23 @@ async function sendStaticFile(response: any, staticRoot: string, requestPath: st
         'content-type': mimeType(absolutePath),
         'content-length': body.length,
         'content-security-policy': policy
+    });
+    response.end(body);
+}
+
+async function sendMermaidFrame(request: any, response: any, staticRoot: string, archive: boolean): Promise<void> {
+    const file = path.join(staticRoot, 'mermaid', 'frame.html.gz');
+    if (!(await pathExists(file))) { sendText(response, 404, 'The Mermaid renderer is unavailable.'); return; }
+    const gzip = String(request.headers['accept-encoding'] || '').split(',').some(value => value.trim() === 'gzip');
+    const compressed = await fs.readFile(file);
+    const body = archive || gzip ? compressed : gunzipSync(compressed);
+    response.writeHead(200, {
+        'cache-control': STATIC_CACHE_CONTROL,
+        'content-type': archive ? 'application/gzip' : 'text/html; charset=utf-8',
+        'content-length': body.length,
+        'content-security-policy': FIGURE_CSP,
+        'x-content-type-options': 'nosniff',
+        ...(archive ? {} : { vary: 'Accept-Encoding', ...(gzip ? { 'content-encoding': 'gzip' } : {}) })
     });
     response.end(body);
 }
@@ -543,6 +564,12 @@ export async function startReaderServer(options: FormalReaderServerOptions): Pro
     const server = http.createServer(async (request: any, response: any) => {
         try {
             const url = new URL(request.url || '/', 'http://127.0.0.1');
+
+            if (url.pathname === '/api/mermaid-frame') {
+                if (request.method !== 'GET') { sendText(response, 405, 'The Mermaid renderer uses GET.'); return; }
+                await sendMermaidFrame(request, response, staticRoot, url.searchParams.get('format') === 'gzip');
+                return;
+            }
 
             if (url.pathname.startsWith('/api/lean-') || url.pathname === '/api/publication' || url.pathname.startsWith('/api/publication/') || url.pathname === '/api/formula-runtime'
                 || url.pathname.startsWith('/api/reading/') || url.pathname === '/api/create-page' || url.pathname.startsWith('/api/create-page/')

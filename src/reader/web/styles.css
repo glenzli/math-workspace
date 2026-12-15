@@ -756,6 +756,9 @@ a { color: inherit; }
 .reader-article [id^="fn"], .reader-article [data-reader-slug] { scroll-margin-top: 80px; }
 .reader-article pre { overflow: auto; border: 1px solid var(--reader-border); border-radius: 5px; background: var(--reader-subtle); padding: 14px; font-size: .85em; line-height: 1.5; }
 .reader-article img { max-width: 100%; height: auto; }
+.reader-mermaid > img { display: block; max-width: 100%; height: auto; margin: 1.2em auto; }
+.reader-mermaid-error { color: var(--reader-muted); font-size: .9em; }
+.reader-mermaid-frame { position: fixed; top: 0; left: -1200px; width: 1200px; height: 400px; visibility: hidden; pointer-events: none; border: 0; }
 .reader-article table {
     display: block;
     width: fit-content;

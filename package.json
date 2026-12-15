@@ -1,7 +1,7 @@
 {
   "name": "math-workspace",
   "description": "Local workspace for mathematical writing, formal review, and project navigation",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "publisher": "glenzli",
   "license": "MIT",
   "repository": {
@@ -78,6 +78,7 @@
     "lucide": "0.468.0",
     "markdown-it": "14.2.0",
     "markdown-it-footnote": "4.0.0",
+    "mermaid": "12.4.1",
     "pdfjs-dist": "6.4.299",
     "typescript": "^6.0.3",
     "vite": "6.4.3",
