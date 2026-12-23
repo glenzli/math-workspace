@@ -1607,7 +1607,7 @@ dependencies = [
 
 [[package]]
 name = "math-workspace-desktop"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "reqwest 0.12.28",
  "serde",

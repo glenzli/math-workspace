@@ -5,7 +5,7 @@
 - Preserve source-first behavior: skeletons and skills orient agents, but source and tests decide facts.
 - Protect stable-ID, reference, numbering, preview, migration, graph, and export invariants.
 - Keep project-specific AI rules separate from generic rules: projects using the Codex plugin reuse its installed skills and runtime; independent artifact/VASMC users can explicitly select reviewed exports. Do not introduce a second tool bundle as a default Codex integration step.
-- Keep release artifacts narrow: runtime files, a self-contained Codex plugin, public docs, generated AI artifacts, and VASMC catalog exports. Keep the npm package to CLI/Reader runtime, docs, AI artifacts, and catalog exports; publish the plugin as a copied marketplace snapshot.
+- Keep current desktop release artifacts narrow: native App, bundled Node sidecar, CLI/Reader runtime, generated AI artifacts and license notices. Keep the legacy CLI and plugin compatibility checks scoped to their existing runtime contracts.
 - Prefer small deterministic checks over persistent implementation summaries.
 - Challenge dependency additions unless they clearly reduce maintenance risk and are pinned and verified.
 
@@ -35,8 +35,7 @@
 ## Verification Expectations
 
 - Run `npm test` for behavior, scanner, CLI, migration, export, or release-sensitive changes.
-- Run `npm run release:local` when changing packaging, release docs, `package.json.files`, skills, or public docs copied to release.
-- Run `npm run release:prepare` when the public Codex plugin snapshot or the cross-repository publication workflow changes.
+- Run `npm run desktop:release:macos` for the macOS desktop distribution; verify the packaged application, exact version, runtime resources, demo startup and release asset checksums. Use legacy release gates only when maintaining the historical CLI/plugin distribution.
 - Use `npm run content:build -- --dry-run` or `npm run content:build -- --plan` to inspect documentation or skill-source build plans without writes.
 - Run `npm run content:build` after changing public documentation or skill sources, then handle any `.vasmc/build-report.yaml` actions before committing generated outputs.
 - Run focused manual preview checks when changing webview UI, preview scripts, styles, navigation, search, hover, symbol panels, or Markdown-It rendering.

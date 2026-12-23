@@ -4,8 +4,8 @@
 
 - Support long-form mathematical and technical Markdown writing with stable source IDs, generated reader-facing numbering, reference checks, a local enhanced Reader, and publication exports.
 - Make AI-assisted editing safer by letting agents draft with temporary markers while deterministic tooling finalizes IDs and verifies generated state.
-- Provide the CLI, Reader and generic skills through the installed Codex plugin for Codex installations; retain a standalone CLI/npm path for independent environments. Project configuration, source and review records stay in the writing project.
-- Provide an independent desktop workbench using the same Reader and mathematical runtime, with manuscript, draft, Lean, revision, publication, seminar and native multi-runtime conversation views.
+- Provide a standalone desktop workbench using the shared Reader, CLI and mathematical runtime, with manuscript, draft, Lean, revision, publication, seminar and native multi-runtime conversation views. Project configuration, source and review records stay in the writing project.
+- v0.17.0 begins standalone App distribution. The previous Codex marketplace plugin is a legacy compatibility path; its last public release was v0.16.0. The shared CLI remains available for project tooling and automation.
 
 ## Non-Goals
 
@@ -48,7 +48,7 @@
 - Project knowledge analysis may derive context from deliberately named concept/glossary, notation, and summary pages, but must not infer terms or symbol meanings from ordinary prose or rewrite source content.
 - The local Reader is explicitly opened, binds only to loopback, and is source read-only. Without `.math-workspace/config.json`, reading mode loads chosen Markdown and local resources without project scans, metadata writes or project operations. Configuration errors require a visible choice before reading-only fallback. Configured workspaces retain formal capabilities. Deliberate local actions may save publication metadata in the project config metadata field, edition profiles, document lifecycle metadata, selected manuscript provenance, academic archive records, and per-object Lean review/evidence/audit artifacts. Lean review saves check record revision and displayed evidence. Positional audit decisions retain exact source identities and explicit stale/recheck history. Passive reads never build or infer semantic equivalence. Live Lean semantics remain independent of saved proof evidence and human verdicts. Academic archive actions preserve source files and original signed bytes. Signature, source completeness, source drift, and proof status are separate facts. Ordinary Markdown preview should stay ordinary elsewhere.
 - Codex Desktop integration is user-installed and may change only its clearly delimited block in the user configuration. File-location handoff must remain local, token-protected, and limited to the explicitly selected local Markdown file/folder or prepared project.
-- Release bundles ship runtime artifacts, a self-contained Codex plugin, public docs, generated AI artifacts under `skills/`, and VASMC catalog exports for lockable reuse. npm packages ship the CLI/Reader runtime, public docs, generated AI artifacts, and catalog exports; the public plugin is distributed as a copied marketplace snapshot.
+- Desktop releases ship the Tauri App, bundled Node sidecar, CLI/Reader runtime, generated AI artifacts and license notices. Release assets for both source remotes must come from the same validated commit and have matching checksums. Legacy plugin and npm builds remain compatibility tooling.
 - Built Reader and CLI runtimes should remain dependency-free after bundling.
 - Publication reads and builds never reserve, upload, or publish remotely. Explicit provider actions bind the project, work/version, and reviewed artifact; published editions remain immutable and credentials stay in the server process.
 - Dependency changes require caution and explicit verification because supply-chain risk matters for editor tooling.
@@ -69,7 +69,7 @@
 - CLI or syntax behavior changes: start with `src/cli/math-workspace.ts`, `packages/core/src/formal-core.ts`, and `tests/math-workspace.test.mjs`.
 - Reader behavior changes: start with `src/reader/server.ts`, `src/reader/web/**`, `packages/core/src/formal-core.ts`, and the relevant tests or examples.
 - Codex file-link routing: start with `src/codex/file-handler.ts`, `src/reader/location-bridge.ts`, `src/reader/server.ts`, and the Reader source-location handling in `src/reader/web/main.ts`.
-- Release boundary changes: start with `package.json`, `src/cli/release.ts`, `scripts/publish-release.js`, `tests/publish-release.test.mjs`, `docs-src/docs/release.vasm.md`, generated `docs/release.md`, and the `release:prepare` / `release:check` gates.
+- Desktop release boundary changes: start with `package.json`, `src-tauri/tauri.conf.json`, `scripts/desktop-runtime.js`, `docs-src/docs/release.vasm.md` and generated `docs/release.md`. Legacy CLI/plugin distribution uses `src/cli/release.ts` and `scripts/publish-release.js`.
 
 ## Refresh Triggers
 

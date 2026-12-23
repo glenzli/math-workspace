@@ -1,6 +1,6 @@
 # Math Workspace
 
-![Math Workspace：数学写作、Lean 对照与人工审阅](https://raw.githubusercontent.com/glenzli/math-workspace/main/media/readme/banner.jpg)
+![Math Workspace：独立数学写作与研究工作台](https://raw.githubusercontent.com/glenzli/math-workspace/main/media/readme/banner.jpg)
 
 [中文](#zh-cn) | [English](#en)
 
@@ -10,172 +10,99 @@
 
 ## 中文
 
-Math Workspace 是面向长篇数学书稿的本地写作与审阅工作区。用 Markdown 维护原稿，在 Reader 中阅读、查定义与符号，按需核对 Lean，再把选定章节编成一版 PDF。
+Math Workspace 是面向长篇数学书稿的本地研究工作台。书稿、定理、证明、Lean 声明、修订记录和出版版次构成工作空间，AI 会话围绕这些数学对象展开。
 
-通过 Codex 安装时，使用插件自带的 CLI、Reader 和通用 skills；脱离 Codex 时，使用独立 CLI/npm。项目保留正文、配置和审阅记录，明确使用同一个工具来源。正文、前言、后记和未完待续声明都保留在书稿中，日常阅读与出版引用同一份内容。
+独立桌面版基于 Tauri，复用原有 Math Workspace 数学核心与 Reader，并把书稿、草稿箱、Lean、修订、版本与出版、研讨会放在同一个应用里。
 
-Lean 为可选功能；日常数学写作、阅读和稳定引用无需配置 Lean 工程。
+### 下载与开始使用
 
-> **开发预览。** 命令、配置和生成数据格式仍在调整；建议在版本控制下使用。
+**v0.17.0 是第一版独立桌面应用。** 当前发布 macOS Apple Silicon（arm64）开发预览。
 
-### 开始使用
+- [GitHub Releases](https://github.com/glenzli/math-workspace/releases/tag/v0.17.0)
+- [GitLab Releases](https://gitlab.com/glenzli/math-workspace/-/releases/v0.17.0)
 
-#### 通过 Codex 插件使用
+下载安装包，将 Math Workspace 放入「应用程序」，打开现有数学项目或 Markdown 文件。应用包含本地 Reader、CLI 和运行所需的 Node.js，无需依赖 Codex 插件。AI 功能使用本机已安装和登录的 Codex CLI（App Server）或 Antigravity CLI（AGY），可在应用设置中指定运行时路径。没有 AI 运行时也可以阅读书稿与使用本地数学工具。
 
-从公开 marketplace 安装：
+第一版使用临时代码签名（ad-hoc），尚未完成 Apple Developer ID 签名和公证。更多安装说明、项目接入及内置 CLI 用法见[安装与项目适配指南](docs/install.md)。
 
-```bash
-codex plugin marketplace add glenzli/marketplace --ref main
-codex plugin add math-workspace@glenzli-marketplace
-```
+自 v0.17.0 起，独立 App 成为后续维护和分发的产品形态。原 Codex 插件以 v0.16.0 为最后公开版本，进入退役阶段。既有 npm/CLI 可继续用于原有自动化流程，独立 App 也内置同一数学核心与 CLI。已有项目可以直接使用独立 App 继续读取原有 Markdown、`.math-workspace` 配置与审阅记录，不需要迁移正文格式。
 
-插件自带 CLI、Reader 和通用 skills，无需在写作项目中再安装 npm 包、复制 `tools/math-workspace/` 或保存通用规则副本。安装或更新后新建 Codex 任务，请它初始化并打开你的写作项目；需要 CLI 时复用当前插件的实际入口。项目只维护自己的配置、源稿、审阅记录和特化规则。完整步骤见[安装与项目适配指南](docs/install.md)。
+### 数学写作与阅读
 
-#### 独立使用（不经 Codex）
+- 导航书卷、章节和草稿箱，查阅定义与符号，通过稳定标识跨页跳转。
+- 渲染 Markdown、LaTeX 数学公式、习题与解答、Mermaid 图以及项目内交互图。数学公式保留源码、编号和引用关系。
+- 管理初稿、修订中、稳定稿及里程碑，发现断裂引用、依赖结构和符号作用域问题。
+- 在 Git 项目中按固定基准审阅变更，在原稿上下文里查看陈述、证明、段落的新增与删除。可记录探索稿的来源与例证，回到对应正式对象。
 
-不使用 Codex，或明确需要独立的终端、自动化与 CI 环境时，可以使用 Math Workspace 自己的 npm/CLI，不依赖 Codex：
+原稿保存在本地 Markdown 文件中。界面支持中文、英文与黑灰色主题，数学和 Lean 的语法高亮保留其语义配色。
 
-```bash
-npm install -D math-workspace
-npx math-workspace init
-npx math-workspace open
-```
+### 围绕项目的 AI 会话
 
-npm 安装的是 registry 已发布版本，更新进度可能与 marketplace 不同；本页介绍当前仓库能力。同一流程应明确使用插件或独立安装中的一份，避免脚本与界面调用不同版本。
+每个项目可有多个会话标签与分类，支持独立项目窗口。可在正文选择原始 Markdown 或 LaTeX，连同所在位置加入当前会话，也可开启拥有独立模型选择的临时讨论。
 
-`init` 创建或补全 `.math-workspace/config.json` 并生成初始索引。`open` 从当前目录向上发现项目根，再启动只监听 `127.0.0.1` 的本地 Reader。编辑后运行：
+模型选择器接入 Codex App Server 与 AGY，在运行时支持时显示模型、推理强度、额度及会话消耗。切换运行时可以继续同一逻辑会话，使用已有原生会话历史和受限的增量上下文衔接。
 
-```bash
-npx math-workspace finish path/to/chapter.md
-```
+AI 通过项目内的工作流程编辑文件，原稿和项目记录位于项目目录。授权、工具与模型可用性取决于本机配置的运行时和账户。
 
-`finish` 固化目标范围内的临时标识并执行校验。`verify` 用作整项目门禁，`doctor` 检查项目发现、Reader 产物与可选工具链。
+### Lean 对照与 AI 审阅
 
-### 阅读与写作
+![独立工作台中的正文、Lean 声明及 AI 审阅历史](https://raw.githubusercontent.com/glenzli/math-workspace/main/media/readme/desktop-lean-review.jpg)
 
-Reader 提供书、卷、章节导航，当前页目录，定义与符号查询，以及从引用回到原文的定位。正文中的编号由当前结构生成，稳定标识负责让文件重排后的引用仍然指向原对象。
+Lean 是独立工作页面，可按对象与章节阅读正文和关联证明，查看完整 Lean 源码、类型、依赖、公理和构建证据。源码支持语法高亮、搜索、折叠及差异检查。
 
-![Reader 中的书卷导航、数学正文与 Lean 标记](https://raw.githubusercontent.com/glenzli/math-workspace/main/media/readme/reader-overview.jpg)
+- 一键审阅、批量审阅和增量复审，使用受限的对象级证据与变化材料。
+- 对象整体审阅状态与各模型结果同时展示。每次审阅记录模型、时间、审阅范围与材料指纹；材料变化后提示复审，保留历史。
+- 机器验证、模型审阅与人工判断分别保留。真实 Lean 构建和语义查询使用项目已有的本地工具链与依赖。
 
-“显示”菜单可选择中文、英文界面和浅色、深色外观，也可自动跟随 Codex 或浏览器。界面语言与书稿语言独立，不改变书稿编号或 PDF 的语言。
+### 多模型数学研讨
 
-命题关系图根据正文明确声明的依赖展示上下游关系。符号审计由用户显式启动，检查符号的作用域与含义，结果作为建议报告展示。结构校验、符号建议与数学正确性分别处理。
+![GPT 与 Gemini 对数学问题独立分析并讨论](https://raw.githubusercontent.com/glenzli/math-workspace/main/media/readme/desktop-seminar.jpg)
 
-- **稳定引用**：章节、小节、命题类对象、公式、图和表可使用稳定标识；`finish` 固化临时标识，`verify` 检查断裂引用和结构问题。
-- **数学排版**：窄窗口中的长公式在安全边界折行；复杂公式可显式适配，仍保留原始 LaTeX、编号与源码定位。
-- **习题与解答**：习题按章独立编号，提示与解答默认折叠；题目和跨文件解答支持双向跳转，导出保留完整内容。语法见[习题与解答](docs/usage.md#习题与解答)。
-- **交互图**：Reader 可在原位显示项目内的自包含 HTML 图，保留静态图切换与加载失败回退；Markdown 和 PDF 导出使用配套静态图片。
-- **创作阶段**：初稿、修订中、稳定稿使用统一图标；可记录里程碑和其后的内容变化。
+在正文选中内容或直接提出数学想法，选择两个不同模型家族开展研讨。主模型和讨论模型先独立分析，主模型根据分歧决定继续质询或形成结论。可设置调用上限，查看每轮发言和累计消耗，随时介入或 @ 某个参与者。较慢模型的返回与后续调度可以异步衔接。
 
-### 独立阅读 Markdown
+研讨适合构造反例、检查假设、比较证明思路等需要不同认知视角的问题。每场研讨的独立分析、讨论过程和结论保存在对应项目中。
 
-在 Codex 中选择用 Math Workspace 打开文件，或运行 `math-workspace open README.md`。已收录的正文和草稿在工作区中打开，普通 Markdown 在阅读模式中打开。
+### 版本记录与出版
 
-阅读模式支持数学公式、本地图片、任务列表和提示块。可以浏览同一目录下的 Markdown 文件，并沿标题、脚注和跨文件链接跳转。
+可对原稿做学术留档及签名核验，管理作品和分卷的版本关系。在 PDF 出版页面按卷、章选择本次收录范围，使用原稿的统一编号和引用，构建封面、前后文、目录及正文。
 
-![独立阅读模式中的文件导航、数学公式、提示块和任务列表](https://raw.githubusercontent.com/glenzli/math-workspace/main/media/readme/reading-mode.jpg)
+PDF 构建依赖本机 Pandoc 与 LaTeX 引擎，Lean 功能需要项目已有的 Lean 工具链。Cosign / Sigstore 签署、Zenodo DOI 及发布操作需要用户显式发起并完成对应认证。
 
-### 审阅修订与查阅来源
+### 数学原稿格式
 
-在 Git 项目中打开 **审阅 → 近期修订**，可按固定基准高亮已提交和工作区中的改动。Reader 默认从最近一周选取起点，并按项目记住基准。提交后或重开 Reader 仍可继续同一轮审阅，按命题对照旧稿，查看陈述、证明和直接引用。审完一轮后，可选择「当前提交」开始下一轮。
-
-在探索稿中选中文本并点击「记为出处」，再到正文的 **查阅 → 来源与例证** 选择对应的正式对象。草稿和正文两端都能查看记录和原始摘录。摘录匹配提交中的文本时，记录也会显示 Git 提交号。
-
-同一面板会读出例与反例中的显式 `@h-…` 引用。可以从命题找到例证，也可以从例证跳回它引用的对象，并展开查看引用原文。
-
-### 正文与 Lean 对照
-
-在同一工作台中并排阅读命题、证明和对应 Lean 声明，按当前页或章节逐项审阅。可打开完整 Lean 文件，使用语法高亮、搜索、折叠、行号和源码差异检查。macOS 上满足本地工具链与依赖条件时，还可显式启动只读、断网隔离的 Lean 语义会话，查询类型、定义和证明目标。
-
-“刷新证据”使用已有本地工具链离线构建并查询声明的完整类型、直接依赖与递归公理依赖，保留显示 `sorryAx`。打开面板只读取已有证据，缺失、失败或过期状态分别显示。
-
-人工结论、子论断映射、原文与源码范围关联、未解决问题单独保存；材料变化后，旧结论会标记为需要复核。项目总览可筛选待审阅对象与未解决问题，并导出审阅报告。构建成功不自动等于正文与形式化已对齐。
-
-![正文与 Lean 声明并排核对，保留独立的人工审阅状态](https://raw.githubusercontent.com/glenzli/math-workspace/main/media/readme/lean-review.jpg)
-
-### 和 Codex 一起推进
-
-从 Reader 选中文字或公式，可以把原始 Markdown / LaTeX、文件位置与行号加入当前 Codex 输入框，再补充问题并发送。Lean 审阅任务也可以交给 Codex，返回的 AI 候选逐条进入待核对草稿，人工结论仍需审阅者明确保存。
-
-侧栏的 **＋** 用于添加章节、前文、后文或未完待续页：填写标题，确认所属书卷与文件位置，再把创建请求加入 Codex 输入框。发送后，AI 调用 CLI 创建带稳定页标识的文件，接着写正文并完成校验；创建命令拒绝覆盖已有文件。普通浏览器可复制同一请求。
-
-Codex 返回的 Markdown 文件与行号链接也可通过文件处理器定位到 Reader。面板之间分别保存项目和阅读位置，讨论和审批留在原生会话中。
-
-### 版本记录与原稿签署
-
-在“版本与出版 → 版本记录”中查看历史原稿、文件差异与签名核验结果。学术留档保存在项目的 `.math-archive/`，保留当时的原始文件与版本关系；它与可重建的阅读索引和文档阶段标签分别保存。
-
-可用 Cosign / Sigstore 签署版本，并保留分卷与整部作品的版本关系。签署需主动发起并完成身份认证；签名、原稿完整性、内容变化与 Lean 证明状态分别显示。配置与签署步骤见[使用指南](docs/usage.md)。
-
-### 按章节出版，持续增补
-
-在 Reader 的“版本与出版 → PDF 出版”中选择本版的卷和章节，组合封面、前文、目录、正文、后文与未完待续页。正文保留整本书的原编号，范围外引用列出供核对；生成后可预览、下载 PDF，以及查看版次清单与引用信息。
-
-前后文可包含多篇文章，标题和文体由作者决定。出版方案直接引用原稿文件，日常阅读与 PDF 使用同一份正文。
-
-支持手填作品与本版 DOI，也可通过 Zenodo 预留 DOI 并发布，持续增补时保留历史版次。本地构建不会自动发布；DOI 与版次操作见[使用指南](docs/usage.md)。
-
-![审阅本版收录与未收录的章节范围](https://raw.githubusercontent.com/glenzli/math-workspace/main/media/readme/publication.jpg)
-
-以上截图来自专门创建的公开演示书稿。Lean 示例使用本机已安装的工具链；截图不代表其他项目的证明覆盖或人工审核结论。
-
-### 原稿格式
-
-新建页面可以使用 Reader 的 **＋** 或 `create-page`。正文内容使用普通 Markdown；需要稳定引用的结构先写临时标识：
+书稿以普通 Markdown 为基础，对需要稳定引用的对象使用临时标识，例如：
 
 ```markdown
 # #tmp-1 自然数加法
 
-## #tmp-2 零元
-
-定理 #tmp-3（右零元）：对每个自然数 $n$，都有 $n+0=n$。
+定理 #tmp-2（右零元）：对每个自然数 $n$，都有 $n+0=n$。
 
 证明：由自然数加法在第二个参数上的递归定义可得。
 证毕。
 
-由 @tmp-3，可以消去加法右边的零。
+由 @tmp-2，可以消去加法右边的零。
 ```
 
-运行 `finish` 后，临时标识转换为稳定的 `h-*`。正文引用使用 `@h-...`、`@h-....title` 或 `@h-....full`；定义和符号不参与命题编号。
+内置 CLI 的 `finish` 固化临时标识并校验，`verify` 检查整个项目的结构一致性。定义、符号和命题各自保留适当的标记与定位。完整语法、章节组织、Lean 契约及出版配置见[CLI 与使用指南](docs/usage.md)，其中保留历史插件操作供旧版用户参考。
 
-前后文与正文共同保存在项目中，例如：
+以上界面截图均使用独立演示数学项目，展示已有演示审阅、研讨记录和会话回放。数学正确性和正文与 Lean 的语义对应仍需结合具体证据审阅。
 
-```text
-book/
-  front-matter/01-preface.md
-  01-addition.md
-  02-finite-sums.md
-  appendix-a-notation.md
-  back-matter/01-afterword.md
-  to-be-continued.md
-```
+### 从源码构建
 
-前后文文件序号控制先后，不作为章号。旧 `intro.md`、`introduction.md` 与 `summary.md` 仍受支持。完整语法、建稿、Lean 审阅及出版配置见[使用指南](docs/usage.md)。
-
-### 当前边界
-
-- `verify` 检查可机械判断的结构一致性；数学正确性、证明完整性和正文与 Lean 的语义对应仍需审阅。
-- Reader 不直接改写 Markdown 原稿。明确操作可以保存文档阶段、审阅记录、发布方案与其他工作区状态；创建请求交给原生会话中的 CLI 执行。
-- Lean 证据刷新需要已有工具链、Lake manifest 和本地依赖；不会安装或下载这些材料。实时语义会话当前仅在 macOS 启用，其他平台仍可阅读完整 Lean 源码。
-- 符号审计与 AI 辅助审阅需要用户显式启动，结果保持为建议。
-- PDF 生成依赖本机 Pandoc 和 LaTeX 引擎。原稿签署使用 Cosign / Sigstore；Zenodo DOI 预留、上传和正式发布分别启动，需要服务进程环境中的令牌。PDF 构建与原稿签署不会代为登记 DOI。
-- 早期 VS Code 扩展已冻结在 `legacy/vscode-extension/`，不参与当前构建和支持。
-
-### 开发与分发
+准备 Node.js、Rust 和当前平台的 Tauri 构建环境。
 
 ```bash
-git clone git@github.com:glenzli/math-workspace.git
+git clone https://github.com/glenzli/math-workspace.git
 cd math-workspace
-npm install
-npm run build
-npm test
+npm ci
+npm run desktop:preview
 ```
 
-公开文档的维护源位于 `docs-src/**/*.vasm.md`，修改后运行 `npm run content:build`。`npm run release:prepare` 生成并检查待审阅的产物和 marketplace 快照；提交、推送和 npm 发布分别执行。插件分发与独立 npm 包有各自入口，发布流程见[发布说明](docs/release.md)。
+构建桌面 `.app` 使用 `npm run desktop:package`，macOS 安装盘使用 `npm run desktop:release:macos`，完整回归使用 `npm test`。当前公开安装包的内置 Node.js 版本为 v24.13.0。文档从 `docs-src/**/*.vasm.md` 维护，运行 `npm run content:build` 生成。
 
 - [安装与项目适配](docs/install.md)
 - [使用指南](docs/usage.md)
-- [发布说明](docs/release.md)
+- [独立版发布说明](docs/release.md)
 - [GitHub 主仓库](https://github.com/glenzli/math-workspace)
 - [GitLab 镜像](https://gitlab.com/glenzli/math-workspace)
 
@@ -189,173 +116,100 @@ MIT License。
 
 ## English
 
-Math Workspace is a local writing and review workspace for long mathematical manuscripts. Keep the source in Markdown, read it in the Reader, look up definitions and symbols, compare Lean declarations when needed, and compile selected chapters into a PDF edition.
+Math Workspace is a local research workbench for long mathematical manuscripts. Manuscripts, theorems, proofs, Lean declarations, revision records and publication editions form the workspace, with AI conversations organized around these mathematical objects.
 
-When installed through Codex, use the plugin’s bundled CLI, Reader, and generic skills. Outside Codex, use the standalone CLI/npm. Keep manuscripts, configuration, and review records in the project, and use one explicit tool provider per workflow. Chapters, prefaces, afterwords, and continuing-work notices remain in the manuscript, so everyday reading and publication use the same source.
+The standalone desktop app is built with Tauri. It reuses the Math Workspace mathematical core and Reader in one application with dedicated views for manuscripts, drafts, Lean, revisions, publication and seminars.
 
-Lean is optional. Everyday mathematical writing, reading, and stable references do not require a configured Lean project.
+### Download and get started
 
-> **Development preview.** Commands, configuration, and generated-data formats are still changing. Use Math Workspace in a version-controlled project.
+**v0.17.0 is the first standalone desktop release.** This development preview is available for macOS on Apple Silicon (arm64).
 
-### Get started
+- [GitHub Releases](https://github.com/glenzli/math-workspace/releases/tag/v0.17.0)
+- [GitLab Releases](https://gitlab.com/glenzli/math-workspace/-/releases/v0.17.0)
 
-#### Through the Codex plugin
+Download the installer, move Math Workspace to Applications, and open an existing mathematical project or Markdown file. The application bundles the local Reader, CLI and Node.js runtime. AI features connect to your locally installed and authenticated Codex CLI (App Server) or Antigravity CLI (AGY). Runtime executable paths can be selected in the app settings. Manuscript reading and local mathematical tools work without an AI runtime.
 
-Install from the public marketplace:
+The first release uses ad-hoc code signing and has yet to be signed with an Apple Developer ID or notarized. See the [installation and project adaptation guide](docs/install.md) for setup, project integration and bundled CLI usage.
 
-```bash
-codex plugin marketplace add glenzli/marketplace --ref main
-codex plugin add math-workspace@glenzli-marketplace
-```
+Starting with v0.17.0, the standalone app is the maintained product and distribution channel. The Codex plugin enters retirement with v0.16.0 as its last public release. Existing npm/CLI installations can continue to serve existing automation, and the app bundles the same mathematical core and CLI. Existing projects can open their Markdown files, `.math-workspace` configuration and review records directly in the app, without migrating the source format.
 
-The plugin includes its CLI, Reader, and generic skills. Writing projects do not need a second npm dependency, a copied `tools/math-workspace/` runtime, or generic rule copies. After installing or updating, start a new Codex task and ask it to initialize and open the project. Reuse the current plugin’s actual CLI entry when needed. Keep project configuration, source, review records, and project-specific rules in the project. See the [Installation and Project Adaptation Guide](docs/install.md).
+### Mathematical writing and reading
 
-#### Independent use outside Codex
+- Navigate books, volumes, chapters and drafts. Look up definitions and symbols, and follow stable identifiers across pages.
+- Render Markdown, LaTeX formulas, exercises and solutions, Mermaid diagrams, and project-local interactive figures. Mathematical formulas retain their source, numbering and references.
+- Manage draft, revising and stable manuscript stages and milestones. Find broken references, dependency structures and symbol-scope issues.
+- Review changes in Git projects against a fixed base, and inspect additions and deletions to statements, proofs and passages in their original context. Record sources and examples from exploratory drafts and navigate to the relevant formal object.
 
-For use without Codex, or for an explicitly independent terminal, automation, or CI environment, use Math Workspace’s own npm/CLI:
+Manuscripts remain local Markdown files. The app supports Chinese and English interfaces and grayscale themes, preserving the semantic colors used for mathematical and Lean syntax highlighting.
 
-```bash
-npm install -D math-workspace
-npx math-workspace init
-npx math-workspace open
-```
+### Project-centered AI conversations
 
-npm installs a version already published to the registry, which may follow a different update schedule from the marketplace. This page describes the current repository's capabilities. Select one installation per workflow so scripts and the Reader do not use different versions.
+Each project supports multiple conversation tabs and categories, with independent project windows. Select original Markdown or LaTeX in the manuscript and add the excerpt and its location to a conversation, or start a temporary discussion with an independent model preference.
 
-`init` creates or completes `.math-workspace/config.json` and generates the initial index. `open` discovers the project root from the current directory and starts a local Reader bound only to `127.0.0.1`. After editing, run:
+The model picker connects to Codex App Server and AGY, displaying available models, reasoning effort, quotas and conversation usage when supported by the runtime. Switch runtimes within a logical conversation, using retained native session history and bounded incremental context to continue the discussion.
 
-```bash
-npx math-workspace finish path/to/chapter.md
-```
+AI edits files through the project's workflow. Manuscripts and project records stay in the project directory. Authorization, tools and model availability depend on the runtime and account configured locally.
 
-`finish` finalizes temporary identifiers in the target scope and runs validation. Use `verify` as the project-wide gate and `doctor` to inspect project discovery, Reader artifacts, and optional tools.
+### Lean comparison and AI review
 
-### Reading and writing
+![Manuscript, Lean declarations and AI review history in the standalone workbench](https://raw.githubusercontent.com/glenzli/math-workspace/main/media/readme/desktop-lean-review.jpg)
 
-The Reader provides book, volume, and chapter navigation, a page outline, definition and symbol lookup, and links back to referenced source. Reader-facing numbers follow the current structure; stable identifiers keep references attached to their objects when files move.
+Lean has a dedicated workspace for reading objects and chapters alongside associated proofs, full Lean source, types, dependencies, axioms and build evidence. The source view supports syntax highlighting, search, folding and difference inspection.
 
-![Book and volume navigation, mathematical prose, and Lean anchors in the Reader](https://raw.githubusercontent.com/glenzli/math-workspace/main/media/readme/reader-overview.jpg)
+- One-click reviews, batch reviews and incremental re-reviews use bounded object-level evidence and changed material.
+- The overall object review status appears alongside the results from individual models. Each review records the model, time, scope and material fingerprints. Changes flag objects for re-review and preserve the history.
+- Machine verification, model reviews and human judgments are kept separately. Actual Lean builds and semantic queries use the project's existing local toolchain and dependencies.
 
-The **Display** menu offers Chinese or English interface text and light or dark appearance, with an automatic option that follows Codex or the browser. Interface and manuscript languages are independent; changing the interface does not change manuscript numbering or the PDF language.
+### Multi-model mathematical seminars
 
-Proposition relationship graphs show upstream and downstream relationships from explicitly declared dependencies. Users start symbol audits to check symbol scopes and meanings; the results remain advisory. Structural validation, symbol suggestions, and mathematical correctness are separate concerns.
+![GPT and Gemini independently analyze and discuss a mathematical question](https://raw.githubusercontent.com/glenzli/math-workspace/main/media/readme/desktop-seminar.jpg)
 
-- **Stable references**: chapters, sections, theorem-like objects, equations, figures, and tables can have stable identifiers. `finish` finalizes temporary identifiers; `verify` checks broken references and structural problems.
-- **Math layout**: long formulas wrap at safe boundaries in narrow windows. Complex formulas can be adapted explicitly while retaining their original LaTeX, numbers, and source locations.
-- **Exercises and solutions**: exercises have their own per-chapter numbering. Hints and solutions are collapsed by default; questions and cross-file solutions link in both directions. Exports retain the full content. See [Exercises and Solutions](docs/usage.md#exercises-and-solutions).
-- **Interactive figures**: the Reader displays self-contained local HTML figures in place, with a static-image switch and fallback if loading fails. Markdown and PDF exports use the accompanying static images.
-- **Document stages**: Initial Draft, Revising, and Stable Draft use shared icons. Record milestones and see when content has changed since a checkpoint.
+Select a passage or raise a mathematical idea directly, then choose two different model families for a seminar. The lead and peer models analyze independently first. The lead model decides whether to continue questioning differences or reach a conclusion. Set a call limit, inspect each contribution and cumulative usage, and intervene or mention a participant at any time. Slower model responses and subsequent scheduling can proceed asynchronously.
 
-### Standalone Markdown reading
+Seminars are suited to constructing counterexamples, checking assumptions and comparing proof strategies where different perspectives are valuable. Independent analyses, the discussion and the conclusion are saved with the corresponding project.
 
-Choose Math Workspace from the file menu in Codex, or run `math-workspace open README.md`. Listed manuscript and draft pages open in their workspace. Ordinary Markdown opens in reading mode.
+### Version history and publication
 
-Reading mode renders equations, local images, task lists, and callouts. Browse Markdown files in the same folder and follow heading links, footnotes, and links between files.
+Archive original manuscripts and verify signatures, managing the version relationships between works and volumes. In the PDF publication view, select volumes and chapters for an edition, use the original manuscript's numbering and references, and build the cover, front matter, back matter, contents and chapters.
 
-![Standalone reading mode with file navigation, an equation, a callout, and a checklist](https://raw.githubusercontent.com/glenzli/math-workspace/main/media/readme/reading-mode.jpg)
+PDF builds use local Pandoc and a LaTeX engine. Lean features need the project's existing Lean toolchain. Cosign / Sigstore signing, Zenodo DOI and publication operations are initiated explicitly and require the corresponding authentication.
 
-### Review revisions and trace sources
+### Mathematical manuscript format
 
-In a Git project, open **Review → Recent revisions** to highlight committed and working-tree changes against a fixed baseline. On first use, the Reader picks a starting point for the past week and remembers it for that project. Continue the same review after committing or reopening the Reader. Compare previous text, see which statements or proofs changed, and follow direct references. Choose **Current commit** to start the next round.
-
-Select text in an exploratory draft and choose **Use as source**. Then open **Reference → Sources and examples** on the manuscript page and choose the corresponding formal object. Open the record and its original excerpt from either page. When the excerpt matches the committed text, the record shows the Git commit.
-
-The same panel follows explicit `@h-…` references in examples and counterexamples. Jump from a proposition to its examples or from an example to the objects it cites, and open the passage where the reference appears.
-
-### Compare prose with Lean
-
-Read a statement, its proof, and the anchored Lean declarations side by side, working through a page or chapter review queue. Open complete Lean files with syntax highlighting, search, folding, line numbers, and source differences. On macOS, with the required local toolchain and dependencies, explicitly start a read-only, offline Lean session to query types, definitions, and proof goals.
-
-**Refresh evidence** uses the existing local toolchain to build offline and query complete declaration types, direct dependencies, and recursive axiom dependencies, including `sorryAx`. Opening the panel reads saved evidence; missing, failed, and stale evidence are labelled separately.
-
-Human verdicts, subclaim mappings, associations between exact prose and source ranges, and unresolved issues are saved separately. Material changes mark earlier decisions for review. A project overview filters objects awaiting review and unresolved issues, and exports a review report. A successful build does not automatically establish alignment between prose and formalization.
-
-![Compare prose and Lean declarations while keeping human review status separate](https://raw.githubusercontent.com/glenzli/math-workspace/main/media/readme/lean-review.jpg)
-
-### Work with Codex
-
-Select prose or a formula in the Reader to add its original Markdown or LaTeX, file location, and line range to the current Codex input. Add your question, then send. Lean review tasks can also go to Codex; returned AI candidates can be added individually to an undecided draft, while reviewers explicitly save human conclusions.
-
-Use the sidebar **＋** to add a chapter, front matter, back matter, or continuing-work page. Enter a title, review its book or volume and destination, then add the creation request to the Codex input. After you send it, the AI uses the CLI to create a file with a stable page ID, writes the body, and runs validation. The creation command refuses to overwrite existing files. Ordinary browsers can copy the same request.
-
-Codex Markdown file-and-line links can also locate the Reader through its file handler. Panels retain independent projects and reading positions; discussion and approvals stay in the native conversation.
-
-### Version history and signed source archives
-
-Open **Versions & publication → Version history** to inspect historical manuscripts, file differences, and signature verification results. Academic archives live in the project's `.math-archive/`, preserving original file bytes and version relationships separately from rebuildable reading indexes and document-stage labels.
-
-Use Cosign / Sigstore to sign versions and retain volume and whole-work version relationships. Signing requires an explicit action and identity authentication. Signature verification, source completeness, content changes, and Lean proof status remain separate. See the [Usage Guide](docs/usage.md) for setup and signing steps.
-
-### Publish selected chapters and keep extending the work
-
-In **Versions & publication → PDF publication**, select this edition's volumes and chapters and combine its cover, front matter, contents, body, back matter, and continuing-work page. Chapters retain their original numbers, and references outside the edition are listed for review. Preview and download the built PDF, edition manifest, and citation data.
-
-Front and back matter can contain multiple pieces with titles and genres chosen by the author. Publication profiles reference manuscript files directly, so everyday reading and PDF editions use the same prose.
-
-Enter work and edition DOIs manually, or use Zenodo to reserve a DOI and publish editions as the work grows. Earlier editions remain available. Local builds never publish remotely; see the [Usage Guide](docs/usage.md) for DOI and edition workflows.
-
-![Review selected and omitted chapters before building an edition](https://raw.githubusercontent.com/glenzli/math-workspace/main/media/readme/publication.jpg)
-
-These screenshots use a dedicated public demo manuscript. The Lean example uses an already installed local toolchain. The screenshots do not assert proof coverage or human review conclusions for other projects.
-
-### Manuscript format
-
-Start a page with the Reader's **＋** or `create-page`. Write the body in ordinary Markdown, using temporary identifiers for new structures that need stable references:
+Manuscripts use ordinary Markdown, with temporary identifiers for objects that need stable references, for example:
 
 ```markdown
 # #tmp-1 Natural-number addition
 
-## #tmp-2 Zero
+Theorem #tmp-2 (right zero): For every $n\in\mathbb{N}$, we have $n+0=n$.
 
-Theorem #tmp-3 (Right identity): For every natural number $n$, $n+0=n$.
-
-Proof: This follows from the recursive definition of addition on its second argument.
+Proof: This follows from the recursive definition of addition in the second argument.
 QED.
 
-By @tmp-3, a zero on the right can be removed.
+By @tmp-2, we can eliminate the zero on the right of addition.
 ```
 
-`finish` converts temporary identifiers into stable `h-*` identifiers. Prose references use `@h-...`, `@h-....title`, or `@h-....full`. Definitions and symbols do not participate in theorem numbering.
+The bundled CLI's `finish` finalizes temporary identifiers and validates the selected scope. `verify` checks project-wide structural consistency. Definitions, symbols and theorems retain appropriate markers and locations. The [CLI and usage guide](docs/usage.md) covers the syntax, chapter structure, Lean contracts and publication configuration, including historical plugin instructions for users of older versions.
 
-Front and back matter live beside the chapters, for example:
+All screenshots show a separate demonstration mathematics project with existing demonstration review and seminar records and replayed conversation content. Mathematical correctness and the semantic correspondence between the manuscript and Lean still require review of the specific evidence.
 
-```text
-book/
-  front-matter/01-preface.md
-  01-addition.md
-  02-finite-sums.md
-  appendix-a-notation.md
-  back-matter/01-afterword.md
-  to-be-continued.md
-```
+### Build from source
 
-Numeric prefixes inside front and back matter control order, not chapter numbers. Legacy `intro.md`, `introduction.md`, and `summary.md` files remain supported. See the [Usage Guide](docs/usage.md) for syntax, page creation, Lean review, and publication configuration.
-
-### Current boundaries
-
-- `verify` checks mechanically decidable structural consistency. Mathematical correctness, proof completeness, and semantic correspondence between prose and Lean still require review.
-- The Reader does not directly rewrite Markdown manuscripts. Explicit actions can save document stages, review records, publication profiles, and other workspace state; creation requests are performed through the CLI in the native conversation.
-- Refreshing Lean evidence requires an existing toolchain, Lake manifest, and local dependencies; it does not install or download them. Live semantic sessions currently require macOS. Full Lean source remains readable on other platforms.
-- Users explicitly start symbol audits and AI assistance. Their results remain advisory.
-- PDF generation requires local Pandoc and LaTeX tools. Source signing uses Cosign / Sigstore. Zenodo DOI reservation, upload, and publication are separate explicit actions and require a token in the server process environment. Building a PDF or signing source does not register a DOI.
-- The early VS Code extension is frozen under `legacy/vscode-extension/` and excluded from current builds and support.
-
-### Development and distribution
+Set up Node.js, Rust and the Tauri build environment for your platform.
 
 ```bash
-git clone git@github.com:glenzli/math-workspace.git
+git clone https://github.com/glenzli/math-workspace.git
 cd math-workspace
-npm install
-npm run build
-npm test
+npm ci
+npm run desktop:preview
 ```
 
-Maintained public documentation sources live under `docs-src/**/*.vasm.md`; regenerate them with `npm run content:build`. `npm run release:prepare` generates and checks artifacts and the marketplace snapshot for review. Commits, pushes, and npm publication are separate actions. Plugin distribution and the standalone npm package have separate entrypoints; see the [Release Guide](docs/release.md).
+Use `npm run desktop:package` to build the desktop `.app`, `npm run desktop:release:macos` for the macOS installer, and `npm test` for the complete regression suite. The current published installer bundles Node.js v24.13.0. Documentation is maintained in `docs-src/**/*.vasm.md` and generated with `npm run content:build`.
 
 - [Installation and project adaptation](docs/install.md)
 - [Usage guide](docs/usage.md)
-- [Release guide](docs/release.md)
-- [Primary GitHub repository](https://github.com/glenzli/math-workspace)
+- [Standalone release guide](docs/release.md)
+- [GitHub repository](https://github.com/glenzli/math-workspace)
 - [GitLab mirror](https://gitlab.com/glenzli/math-workspace)
 
 MIT License.

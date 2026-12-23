@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Math Workspace",
-  "version": "0.16.0",
+  "version": "0.17.0",
   "identifier": "com.glenzli.math-workspace.desktop",
   "build": { "frontendDist": "frontend" },
   "app": {
@@ -12,13 +12,16 @@
   "bundle": {
     "active": true,
     "targets": ["app"],
+    "macOS": { "signingIdentity": "-", "entitlements": "entitlements.plist" },
     "externalBin": ["binaries/math-workspace-node"],
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
     "resources": {
       "../dist/desktop-runtime/reader-service.js": "runtime/desktop/reader-service.js",
       "../out/reader/": "runtime/out/reader/",
       "../out/cli/": "runtime/out/cli/",
-      "../skills/": "runtime/skills/"
+      "../skills/": "runtime/skills/",
+      "../LICENSE": "runtime/LICENSE",
+      "../media/licenses/": "runtime/licenses/"
     }
   }
 }

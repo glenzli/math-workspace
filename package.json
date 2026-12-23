@@ -1,7 +1,7 @@
 {
   "name": "math-workspace",
   "description": "Local workspace for mathematical writing, formal review, and project navigation",
-  "version": "0.16.0",
+  "version": "0.17.0",
   "publisher": "glenzli",
   "license": "MIT",
   "repository": {
@@ -45,6 +45,7 @@
     "desktop:build": "npm run build:cli:quiet && npm run build:reader && npm run typecheck:desktop && vite build --config vite.desktop.config.ts && node scripts/desktop-runtime.js",
     "desktop:preview": "npm run desktop:build && tauri dev",
     "desktop:package": "npm run desktop:build && tauri build --bundles app",
+    "desktop:release:macos": "npm run desktop:build && tauri build --bundles app,dmg && node scripts/verify-desktop-macos.js",
     "workspace": "npm run --silent build:cli:quiet && npm run --silent build:reader:quiet && node out/cli/math-workspace.js",
     "check": "npm run build && npm run workspace -- verify",
     "test:migrations": "node tests/math-workspace.test.mjs",
