@@ -1,13 +1,14 @@
 type ReaderState = { projectRoot?: string; pagePath?: string; scrollTop?: number; uiPreferences?: string };
 import type { ReaderReferenceContent } from './reader-references';
 import type { ReaderOpenRequest } from '../open-request';
-type HostWindow = Window & { openai?: {
+type HostWindow = Window & { mathWorkspaceDesktop?: unknown; openai?: {
     widgetState?: ReaderState; toolOutput?: unknown; toolResponseMetadata?: unknown;
     setWidgetState?: (state: ReaderState) => void; requestDisplayMode?: (request: { mode: string }) => Promise<unknown>;
     openExternal?: (request: { href: string }) => Promise<unknown>;
     displayMode?: 'inline' | 'fullscreen' | 'pip';
     theme?: 'light' | 'dark'; locale?: string;
 } };
+export const desktopReferenceEvent = 'math-workspace-desktop-reference';
 const host = typeof window === 'undefined' ? undefined : window as HostWindow;
 const embedded = typeof document !== 'undefined' && Boolean(document.documentElement?.hasAttribute?.('data-math-workspace-app'));
 const pending = new Map<number, { method: string; resolve: (value: any) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
@@ -153,7 +154,7 @@ function acceptLegacyLaunch(value: unknown): void {
 
 export function isReaderApp(): boolean { return embedded; }
 export function isReaderPageRestored(): boolean { return restoredPage; }
-export function canReferenceReaderInConversation(): boolean { return embedded && referenceDraftAvailable && !stopped; }
+export function canReferenceReaderInConversation(): boolean { return !!host?.mathWorkspaceDesktop || embedded && referenceDraftAvailable && !stopped; }
 function send(message: object): void { parent.postMessage({ jsonrpc: '2.0', ...message }, parentOrigin); }
 function request(method: string, params: object = {}, allowStopped = false): Promise<any> {
     if (stopped && !allowStopped) return Promise.reject(new Error('Math Workspace panel is closed.'));
@@ -403,6 +404,10 @@ export async function expandReader(position: { pagePath?: string; scrollTop?: nu
 export async function referenceReaderInConversation(content: ReaderReferenceContent[]): Promise<void> {
     if (!canReferenceReaderInConversation()) throw new Error('This panel cannot add references to the conversation input.');
     if (!content.length) throw new Error('Select source material before adding a reference.');
+    if (host?.mathWorkspaceDesktop) {
+        window.dispatchEvent(new CustomEvent(desktopReferenceEvent, { detail: content }));
+        return;
+    }
     await request('ui/message', { role: 'user', content, _meta: { 'openai/message': { target: 'active', send: false } } });
 }
 

@@ -1,9 +1,11 @@
 import {
     ArrowLeft,
+    ArrowUp,
     BookOpenText,
     ChevronLeft,
     ChevronRight,
     ChevronDown,
+    Check,
     createElement,
     ChevronUp,
     Copy,
@@ -33,6 +35,9 @@ import {
     LocateFixed,
     MousePointer2,
     MessageSquareQuote,
+    MessageSquare,
+    AtSign,
+    MessagesSquare,
     Maximize,
     Bookmark,
     PenLine,
@@ -46,6 +51,7 @@ import {
     ScanSearch,
     ScanText,
     Search,
+    Settings2,
     Sigma,
     ShieldCheck,
     SlidersHorizontal,
@@ -56,6 +62,7 @@ import {
     Trash2,
     TriangleAlert,
     UnfoldVertical,
+    UserRound,
     Workflow,
     X,
     type IconNode
@@ -66,6 +73,9 @@ export type ReaderIconName =
     | 'folder'
     | 'folder-open'
     | 'arrow-left'
+    | 'arrow-up'
+    | 'check'
+    | 'settings'
     | 'locate'
     | 'copy'
     | 'fit-width'
@@ -78,6 +88,10 @@ export type ReaderIconName =
     | 'copy-line'
     | 'marker'
     | 'quote'
+    | 'temporary-discussion'
+    | 'seminar'
+    | 'mention'
+    | 'user'
     | 'marker-formal'
     | 'marker-pen'
     | 'marker-select'
@@ -144,6 +158,9 @@ const PARTIAL_LINK: IconNode = ['svg', Link2[1], [
 const ICONS: Record<ReaderIconName, IconNode> = {
     'chevron-down': ChevronDown,
     'arrow-left': ArrowLeft,
+    'arrow-up': ArrowUp,
+    check: Check,
+    settings: Settings2,
     'chevron-up': ChevronUp,
     locate: LocateFixed,
     copy: Copy,
@@ -155,6 +172,10 @@ const ICONS: Record<ReaderIconName, IconNode> = {
     'copy-line': TextSelect,
     marker: Bookmark,
     quote: MessageSquareQuote,
+    'temporary-discussion': MessageSquare,
+    seminar: MessagesSquare,
+    mention: AtSign,
+    user: UserRound,
     'marker-pen': PenLine,
     'marker-select': TextCursor,
     file: File,

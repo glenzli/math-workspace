@@ -245,7 +245,7 @@ export class ReaderToolbarMenu {
     }
 
     private enabledItems(): Array<HTMLButtonElement | HTMLSelectElement> {
-        return Array.from(this.active?.group.querySelectorAll<HTMLButtonElement | HTMLSelectElement>('button, select') || []).filter(item => !item.disabled && !item.hidden);
+        return Array.from(this.active?.group.querySelectorAll<HTMLButtonElement | HTMLSelectElement>('button, select') || []).filter(item => !item.disabled && !item.hidden && item.getBoundingClientRect().width > 0);
     }
 
     private focus(item: HTMLButtonElement | HTMLSelectElement | undefined): void {
@@ -280,11 +280,11 @@ export class ReaderToolbarMenu {
 
     close(restoreFocus = false): void {
         const category = this.active;
-        if (!category || category.trigger.hidden || (category.trigger as HTMLButtonElement).disabled) return;
+        if (!category) return;
         this.active = undefined; this.menu.hidden = true; category.group.hidden = true;
         category.trigger.setAttribute('aria-expanded', 'false'); category.trigger.classList.remove('is-active');
         this.menu.querySelectorAll<HTMLButtonElement | HTMLSelectElement>('button, select').forEach(control => control.tabIndex = -1);
-        if (restoreFocus && category.trigger.isConnected) category.trigger.focus({ preventScroll: true });
+        if (restoreFocus && category.trigger.isConnected && category.trigger.getBoundingClientRect().width > 0 && !(category.trigger as HTMLButtonElement).disabled) category.trigger.focus({ preventScroll: true });
     }
 
     dispose(): void {

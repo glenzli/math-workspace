@@ -39,12 +39,13 @@ export class ReaderRevisionReviewPanel {
     private error = false;
     private rendered = '';
     private attemptedHead?: string;
+    private workbench = false;
 
     constructor(private readonly host: ReaderRevisionReviewHost) {}
 
-    mount(container: HTMLElement): void {
+    mount(container: HTMLElement, workbench = false): void {
         this.reset();
-        this.container = container;
+        this.container = container; this.workbench = workbench;
         this.project = this.projectIdentity();
         void this.load();
     }
@@ -123,6 +124,10 @@ export class ReaderRevisionReviewPanel {
         const expanded = new Set([...container.querySelectorAll<HTMLDetailsElement>('details')].filter(item => item.open).map(item => item.id));
         container.replaceChildren();
 
+        if (this.workbench) {
+            const heading = document.createElement('h2'); heading.className = 'desktop-revision-heading'; heading.textContent = this.t('稿件修订', 'Manuscript revisions'); container.append(heading);
+        }
+
         if (!session?.base || this.error) {
             const message = document.createElement('p'); message.className = 'reader-revision-status'; message.setAttribute('role', 'status');
             message.textContent = this.error ? this.t('无法读取或保存审阅基准。', 'Could not load or save the review baseline.')
@@ -159,7 +164,18 @@ export class ReaderRevisionReviewPanel {
             status.textContent = this.t('自审阅基准以来没有稿件改动。', 'No manuscript changes since the review baseline.');
         }
         if (status.textContent) container.append(status);
-        if (pages.length) {
+        if (pages.length && this.workbench) {
+            const heading = document.createElement('h3'); heading.className = 'desktop-revision-list-heading'; heading.textContent = this.t(`改动稿件 · ${pages.length}`, `Changed manuscripts · ${pages.length}`);
+            const list = document.createElement('nav'); list.className = 'desktop-revision-pages'; list.setAttribute('aria-label', heading.textContent);
+            for (const item of pages) {
+                const entry = button(item.title || item.filePath, () => this.host.locate(item.filePath), 'desktop-revision-page');
+                entry.title = item.filePath; entry.setAttribute('aria-current', String(item.filePath === context.filePath));
+                const marker = document.createElement('span'); marker.className = highlights.files?.files[item.filePath] === 'added' ? 'is-added' : 'is-modified';
+                marker.textContent = highlights.files?.files[item.filePath] === 'added' ? '+' : '·'; entry.prepend(marker);
+                list.append(entry);
+            }
+            container.append(heading, list);
+        } else if (pages.length) {
             const label = document.createElement('label'), picker = document.createElement('select');
             label.className = 'reader-revision-control';
             label.textContent = this.t(`改动稿件 · ${pages.length} 篇`, `Changed manuscripts · ${pages.length}`);
@@ -183,7 +199,7 @@ export class ReaderRevisionReviewPanel {
                 const path = context.filePath;
                 const actions = document.createElement('div'); actions.className = 'reader-revision-actions';
                 actions.append(button(this.t('查看第一处改动', 'Go to the first change'), () => this.host.locate(path, first), 'reader-revision-action'));
-                if (canCompare) actions.append(button(this.t('对照旧稿', 'Compare previous draft'), trigger => this.host.compare(trigger), 'reader-revision-action'));
+                if (canCompare) actions.append(button(this.workbench ? this.t('展开增删对照', 'Compare changes') : this.t('对照旧稿', 'Compare previous draft'), trigger => this.host.compare(trigger), 'reader-revision-action'));
                 container.append(actions);
                 if (objects.length) this.renderObjects(container, path, objects, expanded, context.language);
             }

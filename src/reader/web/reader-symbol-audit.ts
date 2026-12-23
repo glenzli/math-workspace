@@ -175,11 +175,13 @@ export class ReaderSymbolAudit {
     private modelsRequested = false;
     private modelLoadError = '';
     private pendingStatus = '';
+    private generation = 0;
 
     render(container: HTMLElement, host: ReaderSymbolAuditHost): void {
         this.dispose();
         this.container = container;
         this.host = host;
+        this.status = undefined;
         this.models = [];
         this.modelsRequested = false;
         this.modelLoadError = '';
@@ -189,23 +191,29 @@ export class ReaderSymbolAudit {
     }
 
     dispose(): void {
+        this.generation++;
         if (this.pollTimer !== undefined) window.clearTimeout(this.pollTimer);
         this.pollTimer = undefined;
         this.container = undefined;
         this.host = undefined;
+        this.busy = false;
+        this.modelsLoading = false;
     }
 
     private async refresh(): Promise<void> {
         if (!this.host || !this.container?.isConnected) return;
+        const generation = this.generation, host = this.host;
         try {
-            this.status = await this.host.getStatus();
+            const status = await host.getStatus();
+            if (generation !== this.generation || !this.container?.isConnected) return;
+            this.status = status;
             this.draw();
             if (!this.modelsRequested) void this.loadModels();
             if (this.status.job?.status === 'running') {
                 this.pollTimer = window.setTimeout(() => void this.refresh(), 1100);
             }
         } catch (error) {
-            this.draw(error instanceof Error ? error.message : String(error));
+            if (generation === this.generation) this.draw(error instanceof Error ? error.message : String(error));
         }
     }
 
@@ -351,9 +359,7 @@ export class ReaderSymbolAudit {
         save.className = 'reader-symbol-audit-button is-secondary';
         readerText(save, () => this.host!.labels().saveSettings);
         save.disabled = this.busy;
-        save.addEventListener('click', () => void this.act(async () => {
-            this.status = await host.saveSettings(selectedSettings());
-        }, labels.savingSettings));
+        save.addEventListener('click', () => void this.act(() => host.saveSettings(selectedSettings()), labels.savingSettings));
         settingActions.append(save);
         settings.append(settingsHeader, scopeRow, volumeRow, chapterDetails, modelRow, effortRow, settingActions);
         if (this.modelLoadError) settings.append(text(this.modelLoadError, 'reader-panel-summary'));
@@ -368,7 +374,7 @@ export class ReaderSymbolAudit {
             cancel.className = 'reader-symbol-audit-button is-secondary';
             readerText(cancel, () => this.host!.labels().cancel);
             cancel.disabled = this.busy;
-            cancel.addEventListener('click', () => void this.act(async () => { this.status = await host.cancel(); }, labels.cancellingJob));
+            cancel.addEventListener('click', () => void this.act(() => host.cancel(), labels.cancellingJob));
             actions.append(cancel);
         } else {
             const start = document.createElement('button');
@@ -475,31 +481,42 @@ export class ReaderSymbolAudit {
 
     private async loadModels(): Promise<void> {
         if (!this.host || this.modelsLoading || this.modelsRequested) return;
+        const generation = this.generation, host = this.host;
         this.modelsRequested = true;
         this.modelsLoading = true;
         try {
-            this.models = await this.host.loadModels();
+            const models = await host.loadModels();
+            if (generation !== this.generation) return;
+            this.models = models;
             this.modelLoadError = '';
             this.draw();
         } catch (error) {
-            this.modelLoadError = this.host.labels().modelLoadFailed + '：' + (error instanceof Error ? error.message : String(error));
+            if (generation !== this.generation) return;
+            this.modelLoadError = host.labels().modelLoadFailed + '：' + (error instanceof Error ? error.message : String(error));
             this.draw();
         } finally {
-            this.modelsLoading = false;
+            if (generation === this.generation) this.modelsLoading = false;
         }
     }
 
     private async startAudit(settings: { model?: string; effort?: string; scope?: ReaderSymbolAuditScope }, force: boolean): Promise<void> {
         if (!this.host || this.busy) return;
+        const generation = this.generation, host = this.host;
         this.busy = true;
         try {
-            this.pendingStatus = this.host.labels().savingSettings;
+            this.pendingStatus = host.labels().savingSettings;
             this.draw();
-            this.status = await this.host.saveSettings(settings);
-            this.pendingStatus = this.host.labels().creatingJob;
-            this.draw();
-            this.status = await this.host.start(force);
+            const settingsStatus = await host.saveSettings(settings);
+            if (generation === this.generation) {
+                this.status = settingsStatus;
+                this.pendingStatus = host.labels().creatingJob;
+                this.draw();
+            }
+            const status = await host.start(force);
+            if (generation !== this.generation) return;
+            this.status = status;
         } catch (error) {
+            if (generation !== this.generation) return;
             this.pendingStatus = '';
             this.busy = false;
             this.draw(error instanceof Error ? error.message : String(error));
@@ -511,21 +528,24 @@ export class ReaderSymbolAudit {
         if (this.status?.job?.status === 'running') this.pollTimer = window.setTimeout(() => void this.refresh(), 160);
     }
 
-    private async act(operation: () => Promise<void>, pendingStatus = ''): Promise<void> {
+    private async act(operation: () => Promise<ReaderSymbolAuditStatus>, pendingStatus = ''): Promise<void> {
         if (!this.host || this.busy) return;
+        const generation = this.generation;
         this.busy = true;
         this.pendingStatus = pendingStatus;
         this.draw();
         try {
-            await operation();
+            const status = await operation();
+            if (generation !== this.generation) return;
+            this.status = status;
         } catch (error) {
+            if (generation !== this.generation) return;
             this.pendingStatus = '';
             this.busy = false;
             this.draw(error instanceof Error ? error.message : String(error));
             return;
         } finally {
-            this.busy = false;
-            this.pendingStatus = '';
+            if (generation === this.generation) { this.busy = false; this.pendingStatus = ''; }
         }
         this.draw();
         if (this.status?.job?.status === 'running') this.pollTimer = window.setTimeout(() => void this.refresh(), 160);

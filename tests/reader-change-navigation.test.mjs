@@ -44,6 +44,21 @@ export async function testReaderChangeNavigation() {
         click(copyLines); await drain(); assert.equal(h.copies.at(-1), source.split('\n').slice(2, 7).join('\n'));
         assert.ok(await select(7, 3), 'Backward selections use the same overlapping source range.');
         click(find('.reader-source-reference')); await drain(); assert.equal(h.handoffs.length, 1, 'The existing quote action remains functional.');
+        const discussions = [];
+        const temporaryButton = () => find('.reader-source-popover')?.querySelectorAll('button').find(button => button.getAttribute('aria-label') === '临时讨论');
+        await select(3);
+        assert.equal(temporaryButton(), undefined, 'The embedded Reader does not offer a desktop temporary discussion.');
+        // The workbench is attached after Reader constructs its source actions.
+        app.state.rootPath = '/private/tmp/selection-fixture';
+        app.desktop = { openTemporaryDiscussion: references => discussions.push(references) };
+        await select(3);
+        assert.ok(temporaryButton());
+        click(temporaryButton()); await drain();
+        assert.equal(discussions.length, 1);
+        assert.match(discussions[0][0].resource.text, /book\/01\.md:3/);
+        assert.match(discussions[0][0].resource.text, /\$y\$/);
+        assert.equal(h.handoffs.length, 1, 'A temporary selection does not enter the main conversation.');
+        app.desktop = undefined;
         assert.equal(find('.reader-change-navigation').querySelector('[data-change-preview]'), null, 'The corner control only navigates changes.');
         assert.equal(find('.reader-change-count').textContent, '2 处修改');
         click(find('[data-change-next]')); assert.equal(find('.reader-change-count').textContent, '1 / 2');

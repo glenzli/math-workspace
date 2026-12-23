@@ -1,0 +1,4 @@
+{
+    "extends": "./tsconfig.cli.json",
+    "include": ["src/desktop/**/*.ts", "src/codex/**/*.ts", "src/reader/*.ts", "packages/core/src/**/*.ts", "src/node.d.ts"]
+}

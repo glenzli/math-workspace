@@ -9,10 +9,14 @@ import { registerReaderApp } from './reader-app';
 import { registerLeanAssistanceTools } from './lean-assistance-tools';
 import workspaceIcon from '../../media/plugin/math-workspace-file-handler-icon.png';
 import { readCodexThreadDirectory } from '../codex/thread-context';
+import { findMathWorkspaceRoot } from '../project-root';
+import { readConversationHistory } from './conversation-history';
 
 export interface ReaderMcpServerOptions {
     rootPath?: string;
     port?: number;
+    desktopTools?: boolean;
+    conversationStore?: string;
 }
 
 interface ReaderLaunch extends Record<string, unknown> {
@@ -68,8 +72,10 @@ class ReaderServerRegistry {
 }
 
 export async function runReaderMcpServer(options: ReaderMcpServerOptions = {}): Promise<void> {
+    const boundRoot = options.desktopTools && options.rootPath ? await findMathWorkspaceRoot(options.rootPath) : undefined;
+    if (options.desktopTools && !boundRoot) throw new Error('Desktop MCP requires a configured project.');
     const registry = new ReaderServerRegistry(options);
-    const queries = new WorkspaceQueries({ rootPath: options.rootPath });
+    const queries = new WorkspaceQueries({ rootPath: options.rootPath, boundRoot });
     const server = new McpServer({
         name: 'math-workspace',
         version: '0.1.0',
@@ -93,6 +99,17 @@ export async function runReaderMcpServer(options: ReaderMcpServerOptions = {}): 
             return { content: [{ type: 'text' as const, text: error instanceof Error ? error.message : String(error) }], isError: true };
         }
     };
+
+    if (options.desktopTools && options.conversationStore && boundRoot) {
+        const store = options.conversationStore;
+        server.registerTool('read_conversation_history', {
+            title: 'Read a prior conversation exchange',
+            description: 'Recover exact user and AI dialogue, including quoted mathematics, from an exchange named in a Math Workspace cross-runtime handoff. Use only when the handoff omits needed details.',
+            inputSchema: { conversationId: z.string(), exchange: z.number().int().min(1), offset: z.number().int().min(0).optional(), limit: z.number().int().min(1).max(16000).optional() },
+            outputSchema: { result: z.object({}).passthrough() },
+            annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
+        }, ({ conversationId, exchange, offset, limit }) => query(() => readConversationHistory(store, boundRoot, conversationId, exchange, offset, limit), 'Prior conversation exchange.'));
+    }
 
     server.registerTool('read_archives', {
         title: 'Read academic archives',
@@ -169,7 +186,7 @@ export async function runReaderMcpServer(options: ReaderMcpServerOptions = {}): 
         annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
     }, ({ strictChapters, projectRoot: root }) => query(() => queries.verify(strictChapters, root), 'Math Workspace read-only validation completed.'));
 
-    server.registerTool('open', {
+    if (!options.desktopTools) server.registerTool('open', {
         title: 'Open Math Workspace',
         description: 'Open the selected local Markdown file or folder. Files outside the project page list use reading mode.',
         inputSchema: {
@@ -216,14 +233,14 @@ export async function runReaderMcpServer(options: ReaderMcpServerOptions = {}): 
         }
     });
 
-    registerLeanAssistanceTools(server);
-    const readerApp = registerReaderApp(server, options.rootPath);
+    registerLeanAssistanceTools(server, undefined, boundRoot);
+    const readerApp = options.desktopTools ? undefined : registerReaderApp(server, options.rootPath);
     const transport = new StdioServerTransport();
     let closing = false;
     const close = async () => {
         if (closing) return;
         closing = true;
-        await readerApp.close();
+        await readerApp?.close();
         await registry.close();
         await server.close();
     };

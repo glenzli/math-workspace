@@ -136,7 +136,7 @@ export class ReaderLeanSource {
         if (reusable) {
             this.loading = false;
             this.validateLinkedRange(this.source!, target);
-            if (this.linkedRange && !this.message) this.editor!.focusRange(this.linkedRange);
+            if (this.linkedRange && !this.message) this.editor!.focusRange(this.linkedRange, options.reveal !== false);
             this.editor!.refreshLayout(); this.renderChrome(); this.renderSemantic(this.semantic.state);
             if (options.reveal !== false) this.root.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
             return;
@@ -161,7 +161,7 @@ export class ReaderLeanSource {
             if (!passive && !this.message) this.validateLinkedRange(source, target);
             if (changed || !this.editor) await this.installEditor(source, current);
             if (!current()) return;
-            if (!passive && !this.message && this.linkedRange) this.editor?.focusRange(this.linkedRange);
+            if (!passive && !this.message && this.linkedRange) this.editor?.focusRange(this.linkedRange, options.reveal !== false);
             this.renderChrome(); this.renderSemantic(this.semantic.state);
             if (!passive && options.reveal !== false) this.root.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
             if (this.semanticEnabled && this.semantic.state.state === 'idle') {

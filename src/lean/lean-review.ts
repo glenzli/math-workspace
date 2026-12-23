@@ -1,4 +1,5 @@
 /** Public Reader contract. These types contain no runtime or Node dependencies. */
+import type { AiReviewOverview } from './lean-ai-review';
 export type ReviewVerdict = 'aligned' | 'partial' | 'difference' | 'undecided';
 export type ReviewFreshness = 'unreviewed' | 'current' | 'stale';
 export type EvidenceState = 'current' | 'stale' | 'unavailable' | 'partial';
@@ -155,6 +156,8 @@ export interface LeanReviewQueueItem {
     verdict?: ReviewVerdict;
     reviewer?: string;
     reviewedAt?: string;
+    aiReview?: AiReviewOverview;
+    aiReviewError?: string;
 }
 
 export interface LeanReviewQueueResponse {

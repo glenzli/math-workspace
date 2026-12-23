@@ -100,6 +100,7 @@ function iconButton(text: string, icon: ReaderIconName, action: () => void): HTM
 
 export class ReaderArchive {
     private dialog?: HTMLDialogElement;
+    private desktopDismiss?: () => void;
     private content?: HTMLElement;
     private header?: HTMLElement;
     private pageTitle = () => '';
@@ -131,18 +132,20 @@ export class ReaderArchive {
     close(): void {
         this.generation++; this.dialog?.close(); this.dialog?.remove();
         this.dialog = undefined; this.content = undefined; this.header = undefined;
+        this.desktopDismiss = undefined;
         this.pageHistory = []; this.pageTitle = () => ''; this.pageReturnLabel = () => '';
     }
-    async open(): Promise<void> {
+    async open(container?: HTMLElement, dismiss?: () => void): Promise<void> {
         const project = this.context().project;
         if (project !== this.project) { this.verified.clear(); this.selected = ''; this.includeHidden = false; }
-        this.close(); this.project = project;
+        this.close(); this.project = project; this.desktopDismiss = dismiss;
         const w = this.words(), dialog = element('dialog', '', 'reader-archive');
         readerAttribute(dialog, 'aria-label', () => this.words().title);
         const header = element('header', '', 'archive-header'); this.header = header; this.renderHeader();
         this.live = element('p', '', 'archive-live'); this.live.setAttribute('role', 'status');
         this.content = element('div', '', 'archive-body'); dialog.append(header, this.live, this.content);
-        document.body.append(dialog); dialog.addEventListener('cancel', () => this.close()); this.dialog = dialog; dialog.showModal();
+        (container || document.body).append(dialog); dialog.addEventListener('cancel', () => this.close()); this.dialog = dialog;
+        if (container) { dialog.classList.add('desktop-embedded-dialog'); dialog.show(); } else dialog.showModal();
         await this.refresh();
     }
     private renderHeader(): void {
@@ -150,7 +153,7 @@ export class ReaderArchive {
         const w = this.words(), title = element('div', '', 'archive-header-title');
         if (this.pageHistory.length) title.append(readerLabel(iconButton(this.pageReturnLabel(), 'arrow-left', () => this.backPage()), this.pageReturnLabel));
         title.append(readerLabel(element('h1', this.pageTitle() || w.title), () => this.pageTitle() || this.words().title));
-        this.header.replaceChildren(title, readerLabel(iconButton(w.close, 'x', () => this.close()), () => this.words().close));
+        this.header.replaceChildren(title, readerLabel(iconButton(w.close, 'x', () => { const dismiss = this.desktopDismiss; this.close(); dismiss?.(); }), () => this.words().close));
     }
     private openPage(title: () => string, returnLabel: () => string): HTMLElement {
         const content = this.content!, dialog = this.dialog!;

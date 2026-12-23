@@ -1,10 +1,8 @@
 import * as fs from 'node:fs/promises';
-import * as path from 'node:path';
-import { mathWorkspaceStatePath } from './local-state';
+import { mathWorkspaceStatePath, withReaderStateLock, writeReaderState } from './local-state';
 import type { ReaderMode } from './mode';
 
 const http = require('node:http');
-const nodeFs = require('node:fs');
 const { URL } = require('node:url');
 
 export interface ReaderSourceLocation {
@@ -32,7 +30,7 @@ interface ReaderInstanceState {
     instances: ReaderInstanceRecord[];
 }
 
-const MAX_READER_INSTANCES = 12;
+const MAX_READER_INSTANCES = 64;
 
 export function defaultReaderInstancesPath(): string {
     return process.env.MATH_WORKSPACE_READER_INSTANCES || mathWorkspaceStatePath('reader-instances.json');
@@ -66,36 +64,32 @@ async function readState(stateFilePath: string): Promise<ReaderInstanceState> {
     }
 }
 
-async function writeState(stateFilePath: string, instances: ReaderInstanceRecord[]): Promise<void> {
-    await fs.mkdir(path.dirname(stateFilePath), { recursive: true });
-    const temporaryPath = `${stateFilePath}.${process.pid}.tmp`;
-    await fs.writeFile(temporaryPath, JSON.stringify({ version: 1, instances }, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
-    await nodeFs.promises.rename(temporaryPath, stateFilePath);
+async function updateInstances(stateFilePath: string, update: (instances: ReaderInstanceRecord[]) => ReaderInstanceRecord[]): Promise<void> {
+    await withReaderStateLock(stateFilePath, async () => {
+        const { instances } = await readState(stateFilePath);
+        const next = update(instances);
+        if (next.length === instances.length && next.every((item, index) => item === instances[index])) return;
+        await writeReaderState(stateFilePath, { version: 1, instances: next });
+    });
 }
 
 export async function registerReaderInstance(
     record: Omit<ReaderInstanceRecord, 'pid' | 'updatedAt'>,
     stateFilePath = defaultReaderInstancesPath()
 ): Promise<void> {
-    const state = await readState(stateFilePath);
     const next: ReaderInstanceRecord = {
         ...record,
         pid: process.pid,
         updatedAt: new Date().toISOString()
     };
-    const instances = [next, ...state.instances.filter(item => item.url !== record.url
-        && (item.rootPath !== record.rootPath || item.mode !== record.mode))]
-        .slice(0, MAX_READER_INSTANCES);
-    await writeState(stateFilePath, instances);
+    await updateInstances(stateFilePath, instances => [next, ...instances.filter(item => item.url !== record.url)].slice(0, MAX_READER_INSTANCES));
 }
 
 export async function unregisterReaderInstance(
     url: string,
     stateFilePath = defaultReaderInstancesPath()
 ): Promise<void> {
-    const state = await readState(stateFilePath);
-    const instances = state.instances.filter(item => item.url !== url);
-    if (instances.length !== state.instances.length) await writeState(stateFilePath, instances);
+    await updateInstances(stateFilePath, instances => instances.filter(item => item.url !== url));
 }
 
 function postLocation(record: ReaderInstanceRecord, location: ReaderSourceLocation): Promise<number> {
@@ -146,12 +140,12 @@ export async function dispatchReaderLocation(
     for (const record of matching) {
         try {
             const delivered = await postLocation(record, location);
-            if (failed.size) await writeState(stateFilePath, state.instances.filter(item => !failed.has(item.url)));
+            if (failed.size) await updateInstances(stateFilePath, instances => instances.filter(item => !failed.has(item.token)));
             return { url: readerLocationUrl(record.url, location), delivered };
         } catch (_error) {
-            failed.add(record.url);
+            failed.add(record.token);
         }
     }
-    if (failed.size) await writeState(stateFilePath, state.instances.filter(item => !failed.has(item.url)));
+    if (failed.size) await updateInstances(stateFilePath, instances => instances.filter(item => !failed.has(item.token)));
     return undefined;
 }

@@ -1,0 +1,12 @@
+{
+  "identifier": "workbench",
+  "description": "The native Math Workspace window and its locally owned Reader origin",
+  "windows": ["main", "workspace-*"],
+  "remote": { "urls": ["http://127.0.0.1:*/*"] },
+  "permissions": [
+    "core:event:default", "core:window:allow-start-dragging",
+    "allow-agent-request", "allow-agent-respond", "allow-agent-pending",
+    "allow-project-change-begin", "allow-project-change-end", "allow-new-project-window",
+    "allow-layout-read", "allow-layout-write", "allow-open-external"
+  ]
+}

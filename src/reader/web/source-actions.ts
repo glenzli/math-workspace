@@ -26,6 +26,8 @@ export interface ReaderSourceActionLabels {
     reference: string;
     failed: string;
     referenceUnavailable: string;
+    temporaryDiscussion?: string;
+    seminar?: string;
     adaptFormula?: string;
     restoreFormula?: string;
     adaptingFormula?: string;
@@ -40,6 +42,10 @@ export interface ReaderSourceActionsHost {
     locateDefinition(definition: ReaderDefinitionMatch): void;
     canReference(): boolean;
     reference(location: ReaderReferenceLocation, markdown?: string): Promise<void>;
+    canTemporaryDiscussion?(): boolean;
+    temporaryDiscussion?(location: ReaderReferenceLocation, markdown?: string): Promise<void>;
+    canSeminar?(): boolean;
+    seminar?(location: ReaderReferenceLocation, markdown?: string): Promise<void>;
     canAdaptFormula?(formula: ReaderFormula): boolean;
     isFormulaAdapted?(formula: ReaderFormula): boolean;
     toggleFormulaLayout?(formula: ReaderFormula): Promise<void>;
@@ -169,6 +175,13 @@ export class ReaderSourceActions {
         article.removeEventListener('click', this.onArticleClick);
     }
 
+    closeSelection(): void {
+        window.clearTimeout(this.selectionTimer);
+        const selection = window.getSelection();
+        if (selection?.anchorNode && this.article?.contains(selection.anchorNode)) selection.removeAllRanges();
+        this.dismiss();
+    }
+
     private dismiss(): void {
         this.definitionRequestId++;
         this.formulaReturnFocus = undefined;
@@ -248,6 +261,8 @@ export class ReaderSourceActions {
                 await this.host.reference(referenceLocation, selected.markdown);
                 this.dismiss();
             }));
+            this.appendTemporaryDiscussion(actions, referenceLocation, selected.markdown);
+            this.appendSeminar(actions, referenceLocation, selected.markdown);
             this.registerComparison(actions, referenceLocation, selected.rect);
             if (definitions.length > 0) {
                 actions.append(readerLabel(this.iconButton('definition', labels.lookupDefinition, () => {
@@ -318,6 +333,8 @@ export class ReaderSourceActions {
                     await this.host.reference(referenceLocation, formula.source);
                     this.dismiss();
                 }));
+                this.appendTemporaryDiscussion(actions, referenceLocation, formula.source);
+                this.appendSeminar(actions, referenceLocation, formula.source);
                 this.registerComparison(actions, referenceLocation, rect);
             }
             popover.append(actions);
@@ -443,6 +460,24 @@ export class ReaderSourceActions {
             readerAttribute(button, 'aria-label', () => this.host.labels().referenceUnavailable);
         }
         return button;
+    }
+
+    private appendTemporaryDiscussion(actions: HTMLElement, location: ReaderReferenceLocation, markdown?: string): void {
+        if (!this.host.temporaryDiscussion || !this.host.canTemporaryDiscussion?.() || !this.host.canReference()) return;
+        const label = () => this.host.labels().temporaryDiscussion || 'Temporary discussion';
+        actions.append(readerLabel(this.iconButton('temporary-discussion', label(), async () => {
+            await this.host.temporaryDiscussion!(location, markdown);
+            this.dismiss();
+        }), label));
+    }
+
+    private appendSeminar(actions: HTMLElement, location: ReaderReferenceLocation, markdown?: string): void {
+        if (!this.host.seminar || !this.host.canSeminar?.()) return;
+        const label = () => this.host.labels().seminar || 'Open seminar';
+        actions.append(readerLabel(this.iconButton('seminar', label(), async () => {
+            await this.host.seminar!(location, markdown);
+            this.closeSelection();
+        }), label));
     }
 
     private iconButton(icon: ReaderIconName, label: string, action: (button: HTMLButtonElement) => void | Promise<void>): HTMLButtonElement {

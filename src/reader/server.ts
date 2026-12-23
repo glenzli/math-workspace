@@ -39,6 +39,8 @@ import { LeanAuditService } from '../lean/lean-audit-service';
 import { handleLeanAuditRoute } from '../lean/lean-audit-routes';
 import { LeanAssistanceService } from '../lean/lean-assistance-service';
 import { handleLeanAssistanceRoute } from '../lean/lean-assistance-routes';
+import { LeanAiReviewService } from '../lean/lean-ai-review-service';
+import { getSeminar, listSeminars, saveSeminar, SeminarStoreError, SEMINAR_RECORD_BYTES } from './seminars';
 import { SymbolAuditService } from './symbol-audit-service';
 import type { SymbolAuditScope, SymbolAuditSettings } from './symbol-audit';
 import { registerReaderInstance, unregisterReaderInstance } from './location-bridge';
@@ -287,19 +289,21 @@ async function recentProjectsProjection(projects: ReaderProjectRegistry) {
 
 async function readJsonRequest(request: any, maximumBytes = 4096): Promise<any> {
     return new Promise((resolve, reject) => {
-        let body = '';
+        const chunks: any[] = [];
         let received = 0;
         request.on('data', (chunk: unknown) => {
-            received += Buffer.byteLength(String(chunk));
+            const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+            received += bytes.length;
             if (received > maximumBytes) {
                 reject(new Error('Request body is too large.'));
                 request.destroy();
                 return;
             }
-            body += String(chunk);
+            chunks.push(bytes);
         });
         request.once('error', reject);
         request.once('end', () => {
+            const body = Buffer.concat(chunks).toString('utf8');
             if (!body.trim()) {
                 resolve({});
                 return;
@@ -503,6 +507,9 @@ export async function startReaderServer(options: FormalReaderServerOptions): Pro
     const leanAssistance = new LeanAssistanceService(leanReview, (projectRoot, formalId) => {
         if (rootPath === projectRoot && workspace instanceof ReaderWorkspace) workspace.notifyMetadataChange([`.math-workspace/lean-assistance/${formalId}.json`]);
     });
+    const leanAiReview = new LeanAiReviewService(leanReview, (projectRoot, formalId) => {
+        if (rootPath === projectRoot && workspace instanceof ReaderWorkspace) workspace.notifyMetadataChange(['.math-workspace/lean-ai-reviews/' + formalId + '.json']);
+    });
 
     const syncReaderInstance = async (previousRoot?: string): Promise<void> => {
         if (!serverUrl) return;
@@ -520,6 +527,7 @@ export async function startReaderServer(options: FormalReaderServerOptions): Pro
     };
 
     const activateProject = async (inputPath: string, readingOnly = false, initialPagePath?: string): Promise<void> => {
+        if (projectChanging) throw new Error('The Reader is already changing projects.');
         projectChanging = true;
         try {
             const previousRoot = rootPath;
@@ -559,6 +567,28 @@ export async function startReaderServer(options: FormalReaderServerOptions): Pro
         } finally { projectChanging = false; }
     };
 
+    const deactivateProject = async (): Promise<void> => {
+        if (projectChanging) throw new Error('The Reader is already changing projects.');
+        projectChanging = true;
+        try {
+            const previousRoot = rootPath;
+            if (previousRoot) {
+                await symbolAudit.cancel(previousRoot);
+                await leanLanguage.closeProject(previousRoot);
+            }
+            const previousWorkspace = workspace;
+            unsubscribe();
+            unsubscribe = () => {};
+            workspace = undefined;
+            rootPath = undefined;
+            configurationError = undefined;
+            pendingTarget = undefined;
+            await previousWorkspace?.close();
+            await syncReaderInstance(previousRoot);
+            broadcast(undefined, [], true);
+        } finally { projectChanging = false; }
+    };
+
     if (options.rootPath) await activateProject(options.rootPath, false, options.initialPagePath);
 
     const server = http.createServer(async (request: any, response: any) => {
@@ -573,7 +603,7 @@ export async function startReaderServer(options: FormalReaderServerOptions): Pro
 
             if (url.pathname.startsWith('/api/lean-') || url.pathname === '/api/publication' || url.pathname.startsWith('/api/publication/') || url.pathname === '/api/formula-runtime'
                 || url.pathname.startsWith('/api/reading/') || url.pathname === '/api/create-page' || url.pathname.startsWith('/api/create-page/')
-                || url.pathname === '/api/projects/recent/remove' || url.pathname === '/api/revision-review'
+                || url.pathname === '/api/projects/recent/remove' || url.pathname === '/api/projects/close' || url.pathname === '/api/revision-review'
                 || url.pathname === '/api/manuscript-relations' || url.pathname === '/api/manuscript-relations-panel') {
                 if (projectChanging) { sendText(response, 409, 'The Reader is changing its bound project. Retry after it finishes.'); return; }
                 const origin = request.headers?.origin;
@@ -587,6 +617,19 @@ export async function startReaderServer(options: FormalReaderServerOptions): Pro
                 const selectedPath = await projects.choose();
                 if (selectedPath) await activateProject(selectedPath);
                 sendJson(response, 200, await readerStateProjection(workspace, rootPath, projects, requestToken, configurationError));
+                return;
+            }
+
+            if (url.pathname === '/api/projects/close') {
+                if (request.method !== 'POST') { sendText(response, 405, 'Closing a Reader project uses POST.'); return; }
+                if (!requireRequestToken(request, response, requestToken)) return;
+                await deactivateProject();
+                sendJson(response, 200, await readerStateProjection(workspace, rootPath, projects, requestToken, configurationError));
+                return;
+            }
+
+            if (request.method === 'GET' && url.pathname === '/api/projects/recent') {
+                sendJson(response, 200, { recentProjects: await recentProjectsProjection(projects) });
                 return;
             }
 
@@ -638,6 +681,13 @@ export async function startReaderServer(options: FormalReaderServerOptions): Pro
                     return;
                 }
                 sendJson(response, 200, await readerStateProjection(workspace, rootPath, projects, requestToken, configurationError));
+                return;
+            }
+
+            if (url.pathname === '/api/project-binding') {
+                if (request.method !== 'GET') { sendText(response, 405, 'Project identity uses GET.'); return; }
+                if (projectChanging) { sendText(response, 409, 'The Reader is changing projects.'); return; }
+                sendJson(response, 200, { available: !!workspace && !!rootPath, rootPath: workspace ? rootPath : undefined });
                 return;
             }
 
@@ -785,9 +835,28 @@ export async function startReaderServer(options: FormalReaderServerOptions): Pro
                 response.end(runtime.bytes); return;
             }
 
+            if (url.pathname === '/api/seminars') {
+                if (!requireRequestToken(request, response, requestToken)) return;
+                const boundRoot = rootPath, boundWorkspace = workspace;
+                const current = () => rootPath === boundRoot && workspace === boundWorkspace && !projectChanging;
+                if (request.headers?.['x-math-workspace-project'] !== createHash('sha256').update(boundRoot).digest('hex') || !current()) {
+                    sendText(response, 409, 'The seminar project changed.'); return;
+                }
+                let result: unknown;
+                if (request.method === 'GET') {
+                    const id = url.searchParams.get('id');
+                    result = id === null ? await listSeminars(boundRoot) : { record: await getSeminar(boundRoot, id) };
+                } else if (request.method === 'POST') {
+                    result = await saveSeminar(boundRoot, await readJsonRequest(request, SEMINAR_RECORD_BYTES), current);
+                } else { sendText(response, 405, 'Seminars support GET and POST.'); return; }
+                if (!current()) { sendText(response, 409, 'The seminar project changed.'); return; }
+                sendJson(response, 200, result); return;
+            }
+
             if (url.pathname === '/api/lean-language/source' || url.pathname === '/api/lean-language/action'
                 || url.pathname === '/api/lean-audit' || url.pathname.startsWith('/api/lean-audit/')
-                || url.pathname === '/api/lean-assistance' || url.pathname.startsWith('/api/lean-assistance/')) {
+                || url.pathname === '/api/lean-assistance' || url.pathname.startsWith('/api/lean-assistance/')
+                || url.pathname === '/api/lean-ai-review' || url.pathname.startsWith('/api/lean-ai-review/')) {
                 if (!requireRequestToken(request, response, requestToken)) return;
                 const boundRoot = rootPath;
                 const boundProject = createHash('sha256').update(boundRoot).digest('hex');
@@ -817,6 +886,14 @@ export async function startReaderServer(options: FormalReaderServerOptions): Pro
                     const result = await handleLeanAssistanceRoute(leanAssistance, boundRoot, request.method, url.pathname, url.searchParams, body);
                     if (rootPath !== boundRoot) { sendText(response, 409, 'The Lean project changed while reading assistance data.'); return; }
                     sendJson(response, result.status, result.value);
+                } else if (url.pathname === '/api/lean-ai-review' || url.pathname.startsWith('/api/lean-ai-review/')) {
+                    let result: unknown;
+                    if (request.method === 'GET' && url.pathname === '/api/lean-ai-review') result = await leanAiReview.get(boundRoot, url.searchParams.get('id'));
+                    else if (request.method === 'POST' && url.pathname === '/api/lean-ai-review/prepare') result = await leanAiReview.prepare(boundRoot, body);
+                    else if (request.method === 'POST' && url.pathname === '/api/lean-ai-review/finish') result = await leanAiReview.finish(boundRoot, body);
+                    else { sendText(response, 404, 'AI review route not found.'); return; }
+                    if (rootPath !== boundRoot) { sendText(response, 409, 'The Lean project changed while preparing or saving AI review.'); return; }
+                    sendJson(response, 200, result);
                 } else sendText(response, 405, 'Lean complete source reads use GET; language actions use POST.');
                 return;
             }
@@ -832,7 +909,7 @@ export async function startReaderServer(options: FormalReaderServerOptions): Pro
                 }
                 if (request.method === 'GET') {
                     if (url.pathname === '/api/lean-review') sendJson(response, 200, await leanReview.get(reviewRoot, url.searchParams.get('id')));
-                    else if (url.pathname === '/api/lean-review/queue') sendJson(response, 200, await leanReview.queue(reviewRoot, url.searchParams.get('filePath') || '', false, url.searchParams.get('includeFirst') === '1'));
+                    else if (url.pathname === '/api/lean-review/queue') sendJson(response, 200, await leanReview.queue(reviewRoot, url.searchParams.get('filePath') || '', url.searchParams.get('scope') === 'project', url.searchParams.get('includeFirst') === '1', url.searchParams.get('includeAI') === '1'));
                     else if (url.pathname === '/api/lean-review/definition') sendJson(response, 200, await leanReview.definition(reviewRoot,
                         url.searchParams.get('id'), url.searchParams.get('projectKey') || '', url.searchParams.get('name') || ''));
                     else if (url.pathname === '/api/lean-review/job') sendJson(response, 200, await leanReview.job(reviewRoot, url.searchParams.get('jobId') || ''));
@@ -1226,7 +1303,7 @@ export async function startReaderServer(options: FormalReaderServerOptions): Pro
 
             await sendStaticFile(response, staticRoot, url.pathname);
         } catch (error: any) {
-            sendText(response, error instanceof LeanReviewError || error instanceof PublicationReaderError || error instanceof PublicationPdfRuntimeError || error instanceof FormulaRuntimeError || error instanceof ReaderCreatePageError ? error.status : 500, error instanceof Error ? error.message : String(error));
+            sendText(response, error instanceof SeminarStoreError || error instanceof LeanReviewError || error instanceof PublicationReaderError || error instanceof PublicationPdfRuntimeError || error instanceof FormulaRuntimeError || error instanceof ReaderCreatePageError ? error.status : 500, error instanceof Error ? error.message : String(error));
         }
     });
 

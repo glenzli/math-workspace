@@ -10,6 +10,7 @@ export interface ReaderLeanAssistanceHost {
     request(path: string, init?: RequestInit): Promise<Response>;
     report(message: string, warning?: boolean): void;
     canAssist?(): boolean;
+    desktop?: () => boolean;
     /** Native composer handoff only; integration must retain send:false. */
     assist?(content: any[]): Promise<unknown>;
     /** Add an undecided local draft only. Return false if the displayed review identity has changed. */
@@ -146,7 +147,8 @@ export class ReaderLeanAssistance {
     }
     private render(): void {
         this.section.replaceChildren();
-        this.section.append(readerLabel(element('h3', this.t('Codex 辅助核对', 'Review with Codex')), () => this.t('Codex 辅助核对', 'Review with Codex')),
+        const title = () => this.host.desktop?.() ? this.t('AI 辅助核对', 'Review with AI') : this.t('Codex 辅助核对', 'Review with Codex');
+        this.section.append(readerLabel(element('h3', title()), title),
             readerLabel(element('p', this.t('选一个任务准备材料；发送由会话输入框确认。返回的候选逐项加入未决定草稿或忽略。', 'Prepare context for a task, then confirm sending in the conversation composer. Add returned candidates to an undecided draft or ignore them.'), 'reader-lean-assistance-hint'), () => this.t('选一个任务准备材料；发送由会话输入框确认。返回的候选逐项加入未决定草稿或忽略。', 'Prepare context for a task, then confirm sending in the conversation composer. Add returned candidates to an undecided draft or ignore them.')));
         const actions = element('div', '', 'reader-lean-assistance-actions');
         const busyHint = () => this.t('请等待当前操作完成', 'Wait for the current operation to finish');

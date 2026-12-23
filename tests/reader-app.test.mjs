@@ -91,6 +91,10 @@ export async function testReaderApps() {
         assert.equal(/format\(["'](?:woff|truetype)["']\)/.test(readerCss), false, 'The embedded stylesheet references only its bundled font format.');
         assert.doesNotMatch(resource.text, /<(?:script|link)[^>]+(?:src|href)="[^"]+\.(?:js|css)"/);
         assert.doesNotMatch(resource.text, /<iframe[^>]+src="http:/);
+        const initialModule = resource.text.match(/<script type="module">([\s\S]*?)<\/script>/)[1];
+        const initialSource = ts.createSourceFile('reader-embedded.js', initialModule, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+        assert.equal(initialSource.statements.some(ts.isImportDeclaration), false, 'The embedded Reader must be self-contained on startup.');
+        assert.doesNotMatch(readerCss, /\.desktop-workbench\b/, 'Desktop workbench styles load only with the desktop shell.');
         assert.ok(Buffer.byteLength(resource.text) < 1_900_000, 'The optional formula engine must stay outside the initial Reader resource.');
         assert.equal(resource.text.includes('Additional formula resources are unavailable.'), false, 'MathJax is fetched only by an explicit formula action.');
         assert.doesNotMatch(resource.text, /__esbuild_esm_mermaid_nm/, 'Mermaid loads separately from the initial Reader resource.');

@@ -128,6 +128,10 @@ export class LeanSourceEditor {
         effects.push(this.focus.reconfigure(from < to ? EditorView.decorations.of(Decoration.set([Decoration.mark({ class: 'lean-source-focus-range' }).range(from, to)])) : []));
         if (scroll) effects.push(EditorView.scrollIntoView(from, { y: 'center' }));
         this.view.dispatch({ selection: EditorSelection.range(from, to), effects });
+        if (!scroll) this.view.requestMeasure({
+            read: view => view.lineBlockAt(from).top,
+            write: (top, view) => { view.scrollDOM.scrollTop = Math.max(0, top - 20); }
+        });
     }
 
     focusPosition(position: LeanPosition): void { this.focusRange({ start: position, end: position }); this.view.focus(); }

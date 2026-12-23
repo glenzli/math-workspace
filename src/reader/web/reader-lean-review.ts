@@ -12,12 +12,13 @@ import { ReaderLeanAudit, type LeanAuditSelection } from './reader-lean-audit';
 import { ReaderLeanAssistance } from './reader-lean-assistance';
 import { describeReaderIconAction, readerIconAction, type ReaderIconName } from './reader-icons';
 import type { LeanAssistanceCandidate, LeanAssistanceBinding } from '../../lean/lean-assistance';
+import type { DesktopLeanAiReview } from './desktop-lean-ai-review';
 
 type Language = 'zh' | 'en';
 interface ReviewContext { projectId: string; filePath: string; language: Language; token: string; revision: number }
 
 function isAssistanceMetadataPath(value: unknown): value is string {
-    return typeof value === 'string' && /^\.math-workspace\/lean-assistance\/h-[0-9a-f]{16,32}\.json$/i.test(value);
+    return typeof value === 'string' && /^\.math-workspace\/lean-(?:assistance|ai-reviews)\/h-[0-9a-f]{16,32}\.json$/i.test(value);
 }
 
 /** Only a contiguous notification from the still-bound project can preserve displayed source. */
@@ -37,6 +38,10 @@ export interface ReaderLeanReviewHost {
     canAssist(): boolean;
     assist(content: ReaderReferenceContent[]): Promise<void>;
     report(message: string): void;
+    activated?(id: string, filePath: string): void;
+    closed?(): void;
+    queueContainer?(): HTMLElement | undefined;
+    aiReview?(): DesktopLeanAiReview | undefined;
 }
 interface ReviewDraft extends LeanReviewSaveInput {
     projectToken: string;
@@ -312,8 +317,12 @@ export class ReaderLeanReview {
     private queueLoading = false;
     private queueReady = false;
     private queueFilter = 'pending';
+    private queueSearch = '';
+    private queueLimit = 150;
+    private queueContext?: { projectId: string; revision: number; filePath: string; wholeProject: boolean };
     private queueOpen = false;
     private pageQueueMode = false;
+    private wholeProjectQueue = false;
     private emptyQueue = false;
     private selectedDeclaration = '';
     private selectedClaim = '';
@@ -346,6 +355,8 @@ export class ReaderLeanReview {
     private loading = false;
     private loadAbort?: AbortController;
     private queueAbort?: AbortController;
+    private aiReview?: DesktopLeanAiReview;
+    private aiWasBusy = false;
     private readonly onBeforeUnload = (event: BeforeUnloadEvent) => {
         if (![...this.drafts.values()].some(draft => draft.dirty)) return;
         event.preventDefault(); event.returnValue = '';
@@ -376,6 +387,7 @@ export class ReaderLeanReview {
             context: () => ({ ...host.context(), pagePath: host.context().filePath }),
             request: (route, options) => host.request(route, options), report: (message, error) => this.report(message, error),
             canAssist: () => host.canAssist(), assist: content => host.assist(content),
+            desktop: () => !!host.queueContainer?.(),
             adoptCandidate: (candidate, binding) => this.adoptCandidate(candidate, binding),
             candidateInDraft: id => Boolean(this.currentDraft()?.subclaims.some(claim => claim.id === 'ai-candidate-' + id))
         });
@@ -396,6 +408,7 @@ export class ReaderLeanReview {
             this.sourceViewer.contextChanged(true);
             this.audit.acknowledgeAssistanceRevision();
             this.assistance.acknowledgeAssistanceRevision();
+            if (this.queueContext) this.queueContext.revision = context.revision;
             this.metadataChanged(assistancePaths);
             return;
         }
@@ -410,7 +423,7 @@ export class ReaderLeanReview {
             for (const versions of this.slotVersions.values()) if (versions[0] === previous.language) versions[0] = context.language;
         }
         if (previous.revision !== context.revision) {
-            if (this.pageQueueMode) void this.openPageQueue(this.returnFocus);
+            if (this.pageQueueMode) void this.openPageQueue(this.returnFocus, this.wholeProjectQueue);
             else {
                 const identity = this.active;
                 void this.load(identity);
@@ -424,13 +437,17 @@ export class ReaderLeanReview {
         const paths = changedPaths.map(filePath => filePath.replace(/\\/g, '/'));
         const review = paths.some(filePath => filePath === `.math-workspace/lean-reviews/${identity.id}.json`
             || filePath === `.math-workspace/lean-review-evidence/${identity.id}.json`);
-        const metadata = paths.some(filePath => /^\.math-workspace\/lean-(?:audits|reviews|review-evidence|assistance)\//.test(filePath));
+        const metadata = paths.some(filePath => /^\.math-workspace\/lean-(?:audits|reviews|review-evidence|assistance|ai-reviews)\//.test(filePath));
         if (!metadata) return;
         if (review) void this.load(identity);
         if (paths.some(filePath => /^\.math-workspace\/lean-(?:reviews|review-evidence)\//.test(filePath))) void this.loadQueue(identity);
         if (paths.some(filePath => /^\.math-workspace\/lean-(?:audits|reviews|review-evidence)\//.test(filePath))) this.audit.metadataChanged();
         if (paths.some(filePath => filePath === `.math-workspace/lean-assistance/${identity.id}.json`
             || /^\.math-workspace\/lean-(?:audits|reviews|review-evidence)\//.test(filePath))) this.assistance.metadataChanged();
+        if (this.aiReview && !this.aiReview.busy && paths.some(filePath => /^\.math-workspace\/lean-ai-reviews\//.test(filePath))) {
+            if (paths.includes(`.math-workspace/lean-ai-reviews/${identity.id}.json`)) void this.aiReview.reloadDetail();
+            void this.loadQueue(identity);
+        }
     }
 
     navigationStarted(filePath: string): void {
@@ -440,8 +457,10 @@ export class ReaderLeanReview {
         if (this.active && filePath !== this.active.filePath) this.hide(false, preserveIntent);
     }
 
-    async open(id: string, returnFocus?: HTMLElement, prefetched?: LeanReviewResponse): Promise<void> {
+    async open(id: string, returnFocus?: HTMLElement, prefetched?: LeanReviewResponse, wholeProject = this.wholeProjectQueue): Promise<void> {
         this.pageQueueMode = false;
+        if (wholeProject !== this.wholeProjectQueue) this.queueReady = false;
+        this.wholeProjectQueue = wholeProject;
         const identity = this.activate(id, returnFocus); if (!identity) return;
         this.render(); this.section.querySelector<HTMLElement>('h2')?.focus();
         if (!this.queueReady) void this.loadQueue(identity);
@@ -450,22 +469,31 @@ export class ReaderLeanReview {
         } else await this.load(identity);
     }
 
-    async openPageQueue(returnFocus?: HTMLElement): Promise<void> {
+    async openPageQueue(returnFocus?: HTMLElement, wholeProject = false): Promise<void> {
         this.pageQueueMode = true;
+        if (wholeProject !== this.wholeProjectQueue) {
+            this.queueReady = false;
+            if (wholeProject && this.host.queueContainer?.()) this.queueFilter = 'anchored';
+        }
+        this.wholeProjectQueue = wholeProject;
         const identity = this.activate('', returnFocus); if (!identity) return;
         const request = ++this.queueRequest;
-        this.queueOpen = true; this.render(); this.section.querySelector<HTMLElement>('h2')?.focus();
+        this.queueOpen = true; this.queueLoading = true; this.render(); this.section.querySelector<HTMLElement>('h2')?.focus();
         try {
-            const response = await this.get<LeanReviewQueueResponse>('/api/lean-review/queue?filePath=' + encodeURIComponent(identity.filePath) + '&includeFirst=1', identity.projectId);
+            const response = await this.get<LeanReviewQueueResponse>(this.queueRoute(identity) + '&includeFirst=1', identity.projectId);
             if (!this.matches(identity) || request !== this.queueRequest) return;
             if (response.projectToken !== identity.projectId) throw new Error(this.words().invalidResponse);
             this.queue = response.items;
-            this.queueReady = true;
-            const first = response.items.find(item => item.reviewFreshness !== 'current') || response.items[0];
+            this.host.aiReview?.()?.queueUpdated();
+            this.queueReady = true; this.queueLoading = false;
+            this.queueContext = { projectId: identity.projectId, revision: this.host.context().revision, filePath: identity.filePath, wholeProject };
+            const first = (wholeProject ? response.items.find(item => item.anchored && item.reviewFreshness !== 'current') || response.items.find(item => item.anchored) : undefined)
+                || response.items.find(item => item.reviewFreshness !== 'current') || response.items[0];
             if (first) await this.openQueueItem(first, response.firstObject);
             else { this.emptyQueue = true; this.render(); }
         } catch (error) {
             if (!this.matches(identity) || request !== this.queueRequest) return;
+            this.queueLoading = false; this.queueError = true;
             this.report(this.words().queueFailed + ' ' + (error instanceof Error ? error.message : String(error)), true); this.render();
         }
     }
@@ -474,11 +502,14 @@ export class ReaderLeanReview {
         const context = this.host.context();
         if (!context.projectId || !context.filePath) return;
         const preserveQueue = this.queueReady && !this.queueError && !this.queueLoading
-            && this.queue.some(item => item.id === id)
-            && this.active?.projectId === context.projectId && this.active.filePath === context.filePath && this.lastContext.revision === context.revision;
+            && this.queue.some(item => item.id === id) && this.queueContext?.projectId === context.projectId
+            && this.queueContext.revision === context.revision && this.queueContext.wholeProject === this.wholeProjectQueue
+            && (this.wholeProjectQueue || this.queueContext.filePath === context.filePath);
         this.pendingNavigation = undefined;
         this.clearTimers(); this.disposeProse();
         this.loadAbort?.abort(); this.queueAbort?.abort();
+        this.host.queueContainer?.()?.replaceChildren();
+        this.host.aiReview?.()?.evidenceMount.replaceChildren();
         this.slots.clear(); this.slotVersions.clear(); this.section.replaceChildren();
         const identity = { generation: ++this.generation, projectId: context.projectId, filePath: context.filePath, id };
         this.active = identity; this.lastContext = { ...context }; this.returnFocus = returnFocus;
@@ -492,11 +523,16 @@ export class ReaderLeanReview {
         this.definitionRequest++; this.actionRequest++; this.busy = false; this.saving = false; this.job = undefined;
         this.message = ''; this.messageError = false;
         this.section.hidden = false; this.container.classList.add('is-lean-review');
+        if (this.host.queueContainer?.()) this.container.scrollTop = 0;
+        if (id) this.host.activated?.(id, context.filePath);
         return identity;
     }
 
     close(restoreFocus = true): void {
         this.hide(restoreFocus);
+        this.wholeProjectQueue = false;
+        this.queueReady = false; this.queueContext = undefined; this.queue = [];
+        if (restoreFocus) this.host.closed?.();
     }
 
     private hide(restoreFocus: boolean, preserveNavigation = false): void {
@@ -504,6 +540,8 @@ export class ReaderLeanReview {
         this.generation++; this.loadRequest++; this.definitionRequest++; this.actionRequest++;
         this.clearTimers(); this.disposeProse();
         this.loadAbort?.abort(); this.queueAbort?.abort();
+        this.host.queueContainer?.()?.replaceChildren();
+        this.host.aiReview?.()?.evidenceMount.replaceChildren();
         this.slots.clear(); this.slotVersions.clear();
         this.sourceViewer.close(); this.audit.hide(); this.assistance.hide();
         this.active = undefined; this.payload = undefined; this.busy = false; this.saving = false;
@@ -596,15 +634,22 @@ export class ReaderLeanReview {
             this.job = payload.job; this.render(); this.pollJob(identity, payload.job.id);
         }
     }
+    private queueRoute(identity: RequestIdentity): string {
+        return '/api/lean-review/queue?filePath=' + encodeURIComponent(identity.filePath) + (this.wholeProjectQueue ? '&scope=project' : '') + (this.host.aiReview?.() ? '&includeAI=1' : '');
+    }
+
     private async loadQueue(identity: RequestIdentity): Promise<void> {
         const request = ++this.queueRequest;
         this.queueAbort?.abort(); const abort = new AbortController(); this.queueAbort = abort;
         this.queueLoading = true; this.render();
         try {
-            const response = await this.get<LeanReviewQueueResponse>('/api/lean-review/queue?filePath=' + encodeURIComponent(identity.filePath), identity.projectId, abort.signal);
+            const response = await this.get<LeanReviewQueueResponse>(this.queueRoute(identity), identity.projectId, abort.signal);
             if (!this.matches(identity) || request !== this.queueRequest) return;
             if (response.projectToken !== identity.projectId) throw new Error(this.words().invalidResponse);
-            this.queue = response.items; this.queueReady = true; this.queueError = false; this.queueLoading = false; this.render();
+            this.queue = response.items; this.queueReady = true; this.queueError = false; this.queueLoading = false;
+            this.host.aiReview?.()?.queueUpdated();
+            this.queueContext = { projectId: identity.projectId, revision: this.host.context().revision, filePath: identity.filePath, wholeProject: this.wholeProjectQueue };
+            this.render();
         } catch (_error) { if (this.matches(identity) && request === this.queueRequest) { this.queueError = true; this.queueLoading = false; this.render(); } }
     }
     private draftOutdated(draft = this.currentDraft()): boolean {
@@ -651,15 +696,39 @@ export class ReaderLeanReview {
     }
     private render(): void {
         if (!this.active) return;
+        const desktopQueue = this.host.queueContainer?.();
+        const ai = desktopQueue ? this.host.aiReview?.() : undefined;
+        if (ai && this.aiReview !== ai) {
+            this.aiReview = ai;
+            if (this.queueFilter === 'pending') this.queueFilter = 'anchored';
+            ai.subscribe(() => {
+                const finished = this.aiWasBusy && !ai.busy;
+                this.aiWasBusy = ai.busy;
+                if (this.active) {
+                    this.render();
+                    if (finished) { void this.loadQueue(this.active); void ai.reloadDetail(); }
+                }
+            });
+        }
         const focused = document.activeElement as HTMLInputElement | HTMLTextAreaElement | null;
-        const focusKey = this.section.contains(focused) ? focused?.dataset.leanFocus : undefined;
+        const focusKey = this.section.contains(focused) || desktopQueue?.contains(focused) ? focused?.dataset.leanFocus : undefined;
         const selection = focusKey && focused && ['INPUT', 'TEXTAREA'].includes(focused.tagName) ? [focused.selectionStart, focused.selectionEnd] : undefined;
         const w = this.words(), language = this.host.context().language, payload = this.payload;
         readerAttribute(this.section, 'aria-label', () => this.words().title);
-        this.updateSlot('header', [language, payload?.formal.display, payload?.formal.title], () => {
-            const header = element('header', '', 'reader-lean-review-header'), title = element('div'), heading = readerLabel(element('h2', w.title), () => this.words().title); heading.tabIndex = -1;
-            title.append(heading, element('p', payload ? `${payload.formal.display || payload.formal.title} · ${this.active!.id}` : this.active!.id || this.active!.filePath));
-            header.append(title, readerLabel(button(w.close, () => this.close(), 'close'), () => this.words().close)); return [header];
+        this.updateSlot('header', [language, payload?.formal.display, payload?.formal.title, this.active.id], () => {
+            const header = element('header', '', 'reader-lean-review-header'), title = element('div');
+            const objectName = payload ? [payload.formal.display, payload.formal.title !== payload.formal.display ? payload.formal.title : ''].filter(Boolean).join(' · ') : '';
+            const heading = readerLabel(element('h2', ai && objectName ? objectName : w.title), () => ai && objectName ? objectName : this.words().title);
+            heading.tabIndex = -1;
+            title.append(heading);
+            if (ai) {
+                const identity = element('p', this.active!.id || this.active!.filePath, 'lean-ai-object-id');
+                header.append(title, identity);
+            } else {
+                title.append(element('p', payload ? `${payload.formal.display || payload.formal.title} · ${this.active!.id}` : this.active!.id || this.active!.filePath));
+                header.append(title, readerLabel(button(w.close, () => this.close(), 'close'), () => this.words().close));
+            }
+            return [header];
         });
         const statusSlot = this.slot('status');
         if (!this.status || !statusSlot.contains(this.status)) {
@@ -671,20 +740,27 @@ export class ReaderLeanReview {
             const state = readerLabel(element('p', this.messageError ? w.failed : this.emptyQueue ? w.queueNoObjects : w.loading, 'reader-lean-review-empty'), () => this.messageError ? this.words().failed : this.emptyQueue ? this.words().queueNoObjects : this.words().loading); state.setAttribute('role', 'status');
             return [state, ...(this.messageError || this.emptyQueue ? [readerLabel(button(w.retry, () => {
                 this.message = ''; this.messageError = false;
-                if (this.pageQueueMode) void this.openPageQueue(this.returnFocus); else void this.load(this.active!);
+                if (this.pageQueueMode) void this.openPageQueue(this.returnFocus, this.wholeProjectQueue); else void this.load(this.active!);
             }, 'retry'), () => this.words().retry)] : [])];
         });
+        if (desktopQueue) this.updateSlot('queue', [language, this.queue, this.queueLoading, this.queueError, this.queueFilter, this.queueSearch, this.queueLimit, this.wholeProjectQueue, this.active.id, ai?.revision], () => [this.renderQueue()], desktopQueue);
+        if (ai) {
+            ai.showObject(payload); ai.ensureCatalog();
+            this.updateSlot('ai-review', [ai], () => [ai.element]);
+        }
         if (payload) {
             const draft = this.currentDraft()!;
-            this.updateSlot('evidence', [language, payload.evidence.fingerprint, payload.review, this.job, this.busy], () => [this.renderEvidenceStatus()]);
-            this.updateSlot('queue', [language, this.queue, this.queueLoading, this.queueError, this.queueFilter], () => [this.renderQueue()]);
+            this.updateSlot('evidence', [language, payload.evidence.fingerprint, payload.review, this.job, this.busy], () => [this.renderEvidenceStatus(!!ai)], ai?.evidenceMount);
+            if (!desktopQueue) this.updateSlot('queue', [language, this.queue, this.queueLoading, this.queueError, this.queueFilter], () => [this.renderQueue()]);
             this.updateSlot('comparison-nav', [language, this.comparisonView], () => {
                 const navigation = element('div', '', 'reader-lean-review-comparison-nav');
                 for (const [value, label] of [['both', w.compare], ['prose', w.proseOnly], ['lean', w.leanOnly]] as const) {
                     const control = readerLabel(button(label, () => { this.comparisonView = value; this.render(); }, 'view-' + value), () => this.words()[value === 'both' ? 'compare' : value === 'prose' ? 'proseOnly' : 'leanOnly']);
                     control.setAttribute('aria-pressed', String(this.comparisonView === value)); navigation.append(control);
                 }
-                navigation.append(readerLabel(element('p', w.compareHint, 'reader-lean-review-hint'), () => this.words().compareHint)); return [navigation];
+                if (ai) navigation.title = w.compareHint;
+                else navigation.append(readerLabel(element('p', w.compareHint, 'reader-lean-review-hint'), () => this.words().compareHint));
+                return [navigation];
             });
             const columns = this.slot('columns'); columns.className = 'reader-lean-review-columns'; columns.dataset.comparisonView = this.comparisonView;
             const prose = this.slot('prose', columns); prose.className = 'reader-lean-review-prose-column'; prose.hidden = this.comparisonView === 'lean';
@@ -702,11 +778,12 @@ export class ReaderLeanReview {
                 if (draft.snapshot.fingerprint !== payload.evidence.fingerprint) changes.push(readerLabel(this.renderChanges(w.draftChanges, leanReviewDraftChanges(draft.snapshot, payload.evidence), draft.snapshot), () => this.words().draftChanges));
                 return changes;
             });
-            const assistance = this.slot('assistance'); this.assistance.update(payload);
+            const assistance = ai ? this.secondarySlot('assistance', language === 'zh' ? '会话辅助核对' : 'Conversation-assisted review') : this.slot('assistance');
+            this.assistance.update(payload);
             if (!assistance.contains(this.assistance.mount())) assistance.append(this.assistance.mount());
             this.updateSlot('legacy-assistance', [language, payload.evidence.fingerprint, draft, draft.editVersion, this.host.canAssist()], () => {
                 const context = readerLabel(details(w.assistContext), () => this.words().assistContext); context.append(this.renderAssistance()); return [context];
-            });
+            }, ai ? assistance : this.section);
             const review = this.secondarySlot('review', w.reviewRecords);
             this.updateSlot('review-content', [language, payload.evidence.fingerprint, payload.review.expectedRevision, draft, draft.editVersion, draft.acknowledgementRequired, draft.needsReload, this.selectedClaim], () => [this.renderReview()], review);
             const audit = readerLabel(this.secondarySlot('audit', w.auditRecords), () => this.words().auditRecords);
@@ -714,7 +791,7 @@ export class ReaderLeanReview {
         }
         this.updateDraftStatus();
         if (focusKey && !focused?.isConnected) {
-            const target = [...this.section.querySelectorAll<HTMLElement>('[data-lean-focus]')].find(item => item.dataset.leanFocus === focusKey);
+            const target = [...this.section.querySelectorAll<HTMLElement>('[data-lean-focus]'), ...Array.from(desktopQueue?.querySelectorAll<HTMLElement>('[data-lean-focus]') || [])].find(item => item.dataset.leanFocus === focusKey);
             target?.focus({ preventScroll: true });
             if (selection && target && 'setSelectionRange' in target) {
                 try { (target as HTMLInputElement).setSelectionRange(selection[0], selection[1]); } catch (_error) { /* Non-text input. */ }
@@ -784,8 +861,30 @@ export class ReaderLeanReview {
         return true;
     }
 
-    private renderEvidenceStatus(): HTMLElement {
+    private renderEvidenceStatus(compact = false): HTMLElement {
         const payload = this.payload!, w = this.words(), section = element('section', '', 'reader-lean-review-evidence');
+        if (compact) {
+            section.className = 'lean-ai-evidence';
+            const machineLabel = ({ current: w.evidenceCurrent, stale: w.evidenceStale, unavailable: w.evidenceUnavailable, partial: w.evidencePartial })[payload.evidence.state];
+            const machine = element('span', w.machine + ' · ' + machineLabel, 'lean-ai-evidence-state');
+            machine.dataset.state = payload.evidence.state; machine.title = w.boundaryHint;
+            section.append(machine);
+            const refresh = readerLabel(button(w.refresh, () => { void this.startJob('refresh'); }, 'refresh'), () => this.words().refresh);
+            refresh.disabled = this.busy || ['queued', 'running'].includes(this.job?.status || '');
+            readerIconDescription(refresh, () => this.words().refresh, () => this.words().refreshHint);
+            section.append(refresh);
+            if (this.job && ['queued', 'running'].includes(this.job.status)) section.append(readerLabel(button(w.cancel, () => { void this.cancelJob(); }, 'cancel'), () => this.words().cancel), element('span', this.jobText(this.job), 'reader-lean-review-job'));
+            if (this.job?.status === 'failed') section.append(element('span', this.jobText(this.job), 'lean-ai-error'));
+            const humanText = payload.review.record ? w.verdicts[payload.review.record.verdict] + (payload.review.freshness === 'stale' ? ' · ' + w.reviewStale : '') : w.unreviewed;
+            const human = element('span', (this.host.context().language === 'zh' ? '人工' : 'Human') + ' · ' + humanText, 'lean-ai-human-state');
+            human.title = payload.review.record ? payload.review.record.reviewer + ' · ' + new Date(payload.review.record.reviewedAt).toLocaleString(this.host.context().language) : w.boundaryHint;
+            section.append(human);
+            if (payload.evidence.diagnostics.length) {
+                const diagnostics = details(this.host.context().language === 'zh' ? '证据诊断' : 'Evidence diagnostics');
+                diagnostics.append(this.diagnostics(payload.evidence.diagnostics)); section.append(diagnostics);
+            }
+            return section;
+        }
         const machine = element('div'), human = element('div');
         machine.append(readerLabel(element('h3', w.machine), () => this.words().machine), readerLabel(element('p', ({ current: w.evidenceCurrent, stale: w.evidenceStale, unavailable: w.evidenceUnavailable, partial: w.evidencePartial })[payload.evidence.state], 'reader-lean-review-state is-' + payload.evidence.state), () => ({ current: this.words().evidenceCurrent, stale: this.words().evidenceStale, unavailable: this.words().evidenceUnavailable, partial: this.words().evidencePartial })[payload.evidence.state]));
         const actions = element('div', '', 'reader-lean-review-actions');
@@ -804,35 +903,78 @@ export class ReaderLeanReview {
         return section;
     }
     private renderQueue(): HTMLElement {
-        const w = this.words(), queue = readerLabel(details(w.queue + ' · ' + (this.queueLoading ? w.queueRefreshing : this.queueError ? w.queueFailed : w.queueSummary(this.queue.filter(item => item.reviewFreshness === 'unreviewed').length,
-            this.queue.filter(item => item.reviewFreshness === 'stale').length, this.queue.filter(item => !item.anchored).length))), () => this.words().queue + ' · ' + (this.queueLoading ? this.words().queueRefreshing : this.queueError ? this.words().queueFailed : this.words().queueSummary(this.queue.filter(item => item.reviewFreshness === 'unreviewed').length,
-            this.queue.filter(item => item.reviewFreshness === 'stale').length, this.queue.filter(item => !item.anchored).length)));
-        queue.className = 'reader-lean-review-queue'; queue.open = this.queueOpen;
+        const w = this.words(), desktop = !!this.host.queueContainer?.(), ai = desktop ? this.aiReview : undefined;
+        const zh = this.host.context().language === 'zh';
+        const title = () => this.wholeProjectQueue ? (this.host.context().language === 'zh' ? '项目审阅队列' : 'Project review queue') : this.words().queue;
+        const summary = () => ai ? (zh ? 'AI 审阅队列' : 'AI review queue') : title() + ' · ' + (this.queueLoading ? this.words().queueRefreshing : this.queueError ? this.words().queueFailed : this.words().queueSummary(this.queue.filter(item => item.reviewFreshness === 'unreviewed').length, this.queue.filter(item => item.reviewFreshness === 'stale').length, this.queue.filter(item => !item.anchored).length));
+        const queue = readerLabel(details(summary()), summary);
+        queue.className = 'reader-lean-review-queue'; queue.open = desktop || this.queueOpen;
         queue.setAttribute('aria-busy', String(this.queueLoading));
         queue.addEventListener('toggle', () => { this.queueOpen = queue.open; });
+        if (ai) queue.append(this.queueLoading || this.queueError
+            ? element('p', this.queueLoading ? w.queueRefreshing : w.queueFailed, 'lean-ai-queue-counts')
+            : ai.queueSummary(this.queue));
         const select = element('select'); readerAttribute(select, 'aria-label', () => this.words().queue); select.dataset.leanFocus = 'queue-filter';
-        for (const [value, label] of [['pending', w.queuePending], ['all', w.queueAll], ['unanchored', w.queueUnanchored]]) {
-            const option = readerLabel(element('option', label), () => this.words()[value === 'pending' ? 'queuePending' : value === 'all' ? 'queueAll' : 'queueUnanchored']); option.value = value; select.append(option);
+        const addOptions = (parent: HTMLElement, entries: string[][]) => {
+            for (const [value, label] of entries) {
+                const option = element('option', label); option.value = value; parent.append(option);
+            }
+        };
+        if (desktop) addOptions(select, [['anchored', zh ? '有 Lean 锚点' : 'With Lean anchors']]);
+        if (ai) {
+            const overall = element('optgroup'); overall.label = zh ? '对象整体' : 'Overall object';
+            addOptions(overall, [
+                ['ai-needed', zh ? '整体待审 / 复审' : 'Overall pending / changed'], ['ai-stale', zh ? '整体需复审' : 'Overall needs re-review'],
+                ['ai-current', zh ? '整体已审阅' : 'Overall reviewed'], ['ai-issues', zh ? '整体有发现 / 分歧' : 'Overall findings / disagreement']
+            ]);
+            const current = element('optgroup'); current.label = zh ? '当前模型' : 'Selected model';
+            addOptions(current, [
+                ['ai-model-needed', zh ? '当前模型待审 / 复审' : 'Selected model pending / changed'],
+                ['ai-model-stale', zh ? '当前模型需复审' : 'Selected model needs re-review'],
+                ['ai-model-current', zh ? '当前模型已审阅' : 'Selected model reviewed'],
+                ['ai-model-issues', zh ? '当前模型有发现' : 'Selected model findings']
+            ]);
+            select.append(overall, current);
         }
+        addOptions(select, [['pending', ai ? (zh ? '人工待审或已变化' : 'Human review pending') : w.queuePending], ['all', w.queueAll], ['unanchored', w.queueUnanchored]]);
         select.value = this.queueFilter;
-        select.addEventListener('change', () => { this.queueFilter = select.value; this.render(); });
-        const items = this.queue.filter(item => this.queueFilter === 'all' || (this.queueFilter === 'unanchored' ? !item.anchored : item.reviewFreshness !== 'current'));
+        select.addEventListener('change', () => { this.queueFilter = select.value; this.queueLimit = 150; this.render(); });
+        if (desktop) {
+            const search = element('input'); search.type = 'search'; search.value = this.queueSearch; search.dataset.leanFocus = 'queue-search';
+            search.placeholder = this.host.context().language === 'zh' ? '搜索命题、章节或 ID' : 'Search objects, chapters or IDs';
+            search.setAttribute('aria-label', search.placeholder);
+            search.addEventListener('input', () => { this.queueSearch = search.value; this.queueLimit = 150; this.render(); }); queue.append(search);
+        }
+        const query = desktop ? this.queueSearch.trim().toLocaleLowerCase() : '';
+        const items = this.queue.filter(item => (this.queueFilter.startsWith('ai-') ? ai?.matches(item, this.queueFilter) : this.queueFilter === 'all' || (this.queueFilter === 'anchored' ? item.anchored : this.queueFilter === 'unanchored' ? !item.anchored : item.reviewFreshness !== 'current'))
+            && (!query || [item.display, item.title, item.id, item.filePath].some(value => value.toLocaleLowerCase().includes(query))));
         const index = items.findIndex(item => item.id === this.active!.id), navigation = element('div', '', 'reader-lean-review-actions');
         const previous = readerLabel(button(w.previousObject, () => { if (index > 0) void this.openQueueItem(items[index - 1]); }, 'previous-object'), () => this.words().previousObject); previous.disabled = index <= 0;
         const next = readerLabel(button(w.nextObject, () => { const nextItem = items[index + 1]; if (nextItem) void this.openQueueItem(nextItem); }, 'next-object'), () => this.words().nextObject); next.disabled = index >= items.length - 1;
         if (previous.disabled) readerIconDescription(previous, () => this.words().previousObject, () => this.words().firstObject);
         if (next.disabled) readerIconDescription(next, () => this.words().nextObject, () => this.words().lastObject);
         navigation.append(select, previous, next); queue.append(navigation);
+        if (ai) queue.append(ai.queueControls(items));
         if (this.queueError) queue.append(readerLabel(element('p', w.queueFailed), () => this.words().queueFailed));
+        else if (this.queueLoading && !items.length) queue.append(readerLabel(element('p', w.queueRefreshing), () => this.words().queueRefreshing));
         else if (!items.length) queue.append(readerLabel(element('p', w.queueEmpty), () => this.words().queueEmpty));
         else {
             const list = element('ul');
-            for (const item of items) {
+            const visible = desktop ? items.slice(0, Math.max(this.queueLimit, index + 1)) : items;
+            for (const item of visible) {
                 const entry = element('li'), open = readerLabel(button(`${item.display || item.title || item.id} · ${this.queueLoading ? w.queueRefreshing : this.queueError ? w.queueFailed : item.reviewFreshness === 'stale' ? w.reviewStale : item.reviewFreshness === 'current' ? w.verdicts[item.verdict || 'undecided'] : w.unreviewed}${!item.anchored ? ' · ' + w.unanchored : ''}`,
                     () => { void this.openQueueItem(item); }), () => `${item.display || item.title || item.id} · ${this.queueLoading ? this.words().queueRefreshing : this.queueError ? this.words().queueFailed : item.reviewFreshness === 'stale' ? this.words().reviewStale : item.reviewFreshness === 'current' ? this.words().verdicts[item.verdict || 'undecided'] : this.words().unreviewed}${!item.anchored ? ' · ' + this.words().unanchored : ''}`);
-                open.dataset.leanObject = item.id; open.setAttribute('aria-current', item.id === this.active!.id ? 'true' : 'false'); entry.append(open); list.append(entry);
+                open.dataset.leanObject = item.id; open.setAttribute('aria-current', item.id === this.active!.id ? 'true' : 'false');
+                if (ai && item.anchored) {
+                    entry.classList.add('lean-ai-queue-item');
+                    const name = [item.display, item.title !== item.display ? item.title : ''].filter(Boolean).join(' · ') || item.id;
+                    readerText(open, () => name);
+                    entry.append(ai.queueCheckbox(item), open, ai.queueStatus(item));
+                } else entry.append(open);
+                list.append(entry);
             }
             queue.append(list);
+            if (visible.length < items.length) queue.append(button((this.host.context().language === 'zh' ? '更多对象 ' : 'More objects ') + `(${visible.length}/${items.length})`, () => { this.queueLimit = visible.length + 150; this.render(); }));
         }
         return queue;
     }

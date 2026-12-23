@@ -12,3 +12,6 @@ vasmc-build-state.yaml
 !.math-workspace/symbols.json
 .DS_Store
 .agent-coordination/
+src-tauri/target/
+src-tauri/gen/
+src-tauri/binaries/

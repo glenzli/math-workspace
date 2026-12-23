@@ -277,7 +277,7 @@ export class ReaderPublication {
         this.busy = false; this.publishConfirmed = false; this.versionConfirmed = false; this.repositoryConfirmed = false; this.packageBuildConfirmed = false; this.packageDependencies = false; this.repositoryPlan = undefined;
         if (returnFocus?.isConnected) returnFocus.focus({ preventScroll: true });
     }
-    async open(): Promise<void> {
+    async open(container?: HTMLElement, dismiss?: () => void): Promise<void> {
         const context = this.context(), previousProject = this.project;
         this.close(); this.project = context.project; this.token = context.token; this.locale = context.language;
         this.returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
@@ -290,11 +290,12 @@ export class ReaderPublication {
         const w = this.words(), dialog = node('dialog', '', 'reader-publication');
         readerAttribute(dialog, 'aria-label', () => this.words().title);
         const header = node('header', '', 'publication-header');
-        header.append(readerLabel(node('h1', w.title), () => this.words().title), readerLabel(icon(w.close, 'x', () => this.close()), () => this.words().close));
+        header.append(readerLabel(node('h1', w.title), () => this.words().title), readerLabel(icon(w.close, 'x', () => { this.close(); dismiss?.(); }), () => this.words().close));
         this.live = node('p', '', 'publication-live'); this.live.setAttribute('role', 'status'); this.live.setAttribute('aria-live', 'polite');
         this.content = node('div', '', 'publication-body'); dialog.append(header, this.live, this.content);
-        this.dialog = dialog; document.body.append(dialog); dialog.addEventListener('cancel', event => { event.preventDefault(); this.close(); });
-        dialog.showModal(); await this.refresh();
+        this.dialog = dialog; (container || document.body).append(dialog); dialog.addEventListener('cancel', event => { event.preventDefault(); this.close(); dismiss?.(); });
+        if (container) { dialog.classList.add('desktop-embedded-dialog'); dialog.show(); } else dialog.showModal();
+        await this.refresh();
     }
     private async request<T>(route: string, body?: unknown, generation = this.generation): Promise<T> {
         if (!this.project || !this.token || !this.current(generation)) throw new Error(this.words().noToken);

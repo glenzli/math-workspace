@@ -14,10 +14,11 @@ const item = z.object({ category: z.enum(['assumption', 'symbol', 'scope', 'stat
 
 /** Explicitly separate read-only context from the narrow AI-candidate metadata write exception. */
 export function registerLeanAssistanceTools(server: Pick<McpServer, 'registerTool'>,
-    service = new LeanAssistanceService(new LeanReviewService())): void {
+    service = new LeanAssistanceService(new LeanReviewService()), boundRoot?: string): void {
     const projectRoot = z.string().describe('Exact projectRoot from the Reader handoff or read context. Required; do not substitute the MCP working directory.');
     const root = async (requested: string) => {
         const resolved = await findMathWorkspaceRoot(path.resolve(requested));
+        if (boundRoot && resolved !== boundRoot) throw new Error('This Math Workspace connection belongs to a different project.');
         if (!resolved) throw new Error('No prepared Math Workspace project exists at that path.');
         return resolved;
     };

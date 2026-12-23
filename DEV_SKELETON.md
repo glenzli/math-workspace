@@ -5,6 +5,7 @@
 - Support long-form mathematical and technical Markdown writing with stable source IDs, generated reader-facing numbering, reference checks, a local enhanced Reader, and publication exports.
 - Make AI-assisted editing safer by letting agents draft with temporary markers while deterministic tooling finalizes IDs and verifies generated state.
 - Provide the CLI, Reader and generic skills through the installed Codex plugin for Codex installations; retain a standalone CLI/npm path for independent environments. Project configuration, source and review records stay in the writing project.
+- Provide an independent desktop workbench using the same Reader and mathematical runtime, with manuscript, draft, Lean, revision, publication, seminar and native multi-runtime conversation views.
 
 ## Non-Goals
 
@@ -24,6 +25,9 @@
 - `src/lean/**`: deterministic anchors/build facts, explicit elaborated evidence, read-only local Lean language sessions, and atomic per-object human review/audit artifacts. Codex assistance writes only separately bound candidate metadata; human verdicts remain explicit. Source/evidence freshness, candidates and human verdicts are independent; snapshots and decision history stay bounded.
 - `src/mcp/reader-app*.ts`：MCP Reader UI 资源、侧边栏与会话入口，以及独立视图的本地传输和生命周期；正文渲染仍由 Reader 负责。
 - `src/codex/**`: explicit Codex Desktop file-handler setup and source-location handoff into the Reader.
+- `src-tauri/**`, `src/desktop/**`, `src/reader/web/desktop-*.ts`: native Tauri workbench, Rust Codex App Server and AGY ACP connections, local Reader sidecar, runtime configuration and desktop conversation state. Cross-runtime transcripts retain native session IDs and per-runtime context cursors in app data; temporary transcripts stay in memory. Desktop math MCP instances and conversation-history lookup are project-bound. Reader owns mathematical rendering and project operations.
+- `src/desktop/seminar.ts`, `src/reader/seminars.ts` and `src/reader/web/desktop-seminar.ts`: project-owned multi-model seminars, with independently opened read-only model sessions, bounded cross-model exchange and durable per-call history.
+- `src/lean/lean-ai-review*.ts` and `src/reader/web/desktop-lean-*.ts`: per-object AI review histories with scope fingerprints, bounded evidence batches and independent native review sessions. Human decisions remain in the existing review store.
 - `legacy/vscode-extension/**`: frozen historical VS Code implementation, excluded from builds, release artifacts, and product support.
 - `tests/math-workspace.test.mjs`: regression coverage for formal syntax, migration, export, graph, and audit behavior.
 - `examples/**`: fixtures and sample writing projects used to exercise behavior.

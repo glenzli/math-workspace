@@ -45,10 +45,9 @@ export interface ReaderReferenceContent {
     resource: { uri: string; mimeType: 'text/markdown'; text: string };
 }
 
-/** Freeze the selected source as an inline attachment, including its original location. */
-export function readerReference(document: { source: string; projectRoot: string; title: string },
-    location: ReaderReferenceLocation, selectedMarkdown?: string): ReaderReferenceContent {
-    const lines = document.source.split(/\r?\n/);
+/** Validate a project-relative source range and preserve the exact selected Markdown when available. */
+export function readerReferenceMarkdown(documentSource: string, location: ReaderReferenceLocation, selectedMarkdown?: string): string {
+    const lines = documentSource.split(/\r?\n/);
     if (!Number.isInteger(location.startLine) || !Number.isInteger(location.endLine)
         || location.startLine < 1 || location.endLine < location.startLine || location.endLine > lines.length) {
         throw new Error('The reference source range is unavailable.');
@@ -59,6 +58,13 @@ export function readerReference(document: { source: string; projectRoot: string;
     }
     const source = selectedMarkdown ?? lines.slice(location.startLine - 1, location.endLine).join('\n');
     if (!source.trim()) throw new Error('The reference cannot be empty.');
+    return source;
+}
+
+/** Freeze the selected source as an inline attachment, including its original location. */
+export function readerReference(document: { source: string; projectRoot: string; title: string },
+    location: ReaderReferenceLocation, selectedMarkdown?: string): ReaderReferenceContent {
+    const source = readerReferenceMarkdown(document.source, location, selectedMarkdown);
     if (!/^(?:\/|[A-Za-z]:[\\/])/.test(document.projectRoot)) {
         throw new Error('The reference project is unavailable.');
     }

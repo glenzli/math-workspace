@@ -10,6 +10,9 @@ import { declarationReviewKey, evidenceFingerprint, formalReviewId, inputFingerp
 import { readReviewEvidenceCache, readReviewRecord, reviewSaveInput, saveReviewRecord, writeReviewEvidenceCache } from './lean-review-store';
 import type { DeclarationEvidence, LeanDefinitionResponse, LeanReviewEvidence, LeanReviewQueueItem,
     LeanReviewResponse, ProjectEvidence, ReviewChange, ReviewJob, ReviewRecord, SourceSnippet } from './lean-review';
+import { readAiReviewRecord } from './lean-ai-review-store';
+import { aiReviewFingerprints } from './lean-ai-review-evidence';
+import { projectAiReviewOverview } from './lean-ai-review';
 
 const fileSystem = require('node:fs/promises');
 
@@ -207,7 +210,7 @@ export class LeanReviewService {
         return evidence;
     }
 
-    async queue(rootInput: string, filePath: string, wholeProject = false, includeFirstObject = false): Promise<{ projectToken: string; items: LeanReviewQueueItem[]; counts: Record<string, number>; firstObject?: LeanReviewResponse }> {
+    async queue(rootInput: string, filePath: string, wholeProject = false, includeFirstObject = false, includeAi = false): Promise<{ projectToken: string; items: LeanReviewQueueItem[]; counts: Record<string, number>; firstObject?: LeanReviewResponse }> {
         const batch = await this.readBatch(rootInput);
         const { root, snapshot } = batch;
         if (!wholeProject && !snapshot.state.pages.some((page: any) => page.filePath === filePath)) throw new LeanReviewError(404, 'Review queue requires a current Markdown page.');
@@ -227,9 +230,14 @@ export class LeanReviewService {
             const object = await this.readObject(batch, id);
             if (includeFirstObject && (!firstObject || firstObject.review.freshness === 'current' && object.review.freshness !== 'current')) firstObject = object;
             const record = object.review.record;
-            items.push({ ...object.formal, anchored: object.evidence.declarations.length > 0,
+            const item: LeanReviewQueueItem = { ...object.formal, anchored: object.evidence.declarations.length > 0,
                 declarationCount: object.evidence.declarations.length, reviewFreshness: object.review.freshness, evidenceFingerprint: object.evidence.fingerprint,
-                ...(record ? { verdict: record.verdict, reviewer: record.reviewer, reviewedAt: record.reviewedAt } : {}) });
+                ...(record ? { verdict: record.verdict, reviewer: record.reviewer, reviewedAt: record.reviewedAt } : {}) };
+            if (includeAi && item.anchored) {
+                try { item.aiReview = projectAiReviewOverview(await readAiReviewRecord(root, id), aiReviewFingerprints(object.evidence)); }
+                catch (error) { item.aiReviewError = error instanceof Error ? error.message : String(error); }
+            }
+            items.push(item);
         }
         const counts = { total: items.length, unreviewed: 0, current: 0, stale: 0, unanchored: 0 };
         for (const item of items) { counts[item.reviewFreshness]++; if (!item.anchored) counts.unanchored++; }

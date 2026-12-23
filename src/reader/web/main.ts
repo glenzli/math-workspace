@@ -4,7 +4,7 @@ import { revealExerciseTarget } from './reader-exercises';
 import './styles.css';
 import { readerFetch, readerEvents, isReaderEmbedded } from './reader-route';
 import { initializeReaderHost, isReaderPageRestored, expandReader, openReaderLink, readerExpansionTarget, subscribeReaderHostContext, subscribeReaderLaunch, readerHistory, readerSearch, canReferenceReaderInConversation, referenceReaderInConversation, type ReaderEvents, type ReaderLaunchEvent } from './reader-host';
-import { readerReference } from './reader-references';
+import { readerReference, readerReferenceMarkdown } from './reader-references';
 import { mountReaderAssets } from './reader-assets';
 import { readerAnchorPrefix } from './reader-markdown-html';
 import { mountReaderEmbeddedView, readerViewStateChanged } from './reader-embed';
@@ -60,6 +60,9 @@ import {
     type ReaderSymbolAuditStatus
 } from './reader-symbol-audit';
 import { ReaderSymbolAuditReportView } from './reader-symbol-audit-report';
+import { desktopBridge } from './desktop-bridge';
+import type { DesktopWorkbench, DesktopReaderSnapshot } from './desktop-workbench';
+import type { DesktopMode, DesktopProjectView } from '../../desktop/bridge-contract';
 
 type Language = 'zh' | 'en';
 
@@ -723,6 +726,12 @@ function storedExpandedDraftCollections(): Set<string> {
 
 
 class ReaderApplication {
+    private desktop?: DesktopWorkbench;
+    private desktopSecondary?: HTMLElement;
+    private desktopRevision?: HTMLElement;
+    private desktopPropositionPath?: string;
+    private desktopPropositionAnalysis?: ReaderPageAnalysis;
+    private projectSelectionPending = false;
     private disposeFigures: () => void = () => {};
     private disposeMermaid?: () => void;
     private disposeAssets: () => void = () => {};
@@ -781,8 +790,172 @@ class ReaderApplication {
 
     async start(): Promise<void> {
         this.buildShell();
+        const bridge = desktopBridge();
+        if (bridge) {
+            const { DesktopWorkbench } = await import('./desktop-workbench');
+            this.desktop = new DesktopWorkbench(this.root, {
+                snapshot: () => this.desktopSnapshot(),
+                leanReviewContext: () => this.state?.rootPath && this.state.projectId && this.state.requestToken ? {
+                    root: this.state.rootPath, projectId: this.state.projectId, token: this.state.requestToken, language: this.uiLanguage
+                } : undefined,
+                openPage: async (filePath, scroll = 0, line, anchor) => {
+                    await this.openPage(filePath, 'push', anchor || '', false, line ? { line } : undefined);
+                    if (!line && !anchor) this.main.scrollTop = scroll;
+                },
+                switchMode: (mode, view) => this.switchDesktopMode(mode, view),
+                pickProject: () => this.chooseProject('/api/projects/pick'),
+                openRecentProject: id => this.chooseProject('/api/projects/recent', { id }),
+                closeProject: () => this.chooseProject('/api/projects/close'),
+                listRecentProjects: async () => (await this.fetchJson<Pick<ReaderState, 'recentProjects'>>('/api/projects/recent')).recentProjects || [],
+                search: () => { void this.desktop?.selectMode('manuscript').then(() => this.root.querySelector<HTMLElement>('#reader-search')?.click()); },
+                scrollTo: top => { this.main.scrollTop = top; }
+            }, bridge);
+            await this.desktop.initialize();
+        }
         mountReaderEmbeddedView(this.main);
         try { await this.startReading(); } catch (error) { this.disposePreferences?.(); throw error; }
+    }
+
+    private desktopSnapshot(): DesktopReaderSnapshot {
+        return {
+            rootPath: this.state?.rootPath, rootName: this.state?.rootName, projectId: this.state?.projectId,
+            available: !!this.state?.available, readingOnly: this.readingOnly, currentPath: this.currentPath,
+            pages: this.state?.pages || [], revision: this.state?.revision, scrollTop: this.main?.scrollTop || 0
+        };
+    }
+
+    private clearDesktopSecondary(): void {
+        this.desktopPropositionAnalysis?.cancel(); this.desktopPropositionAnalysis = undefined;
+        this.desktopPropositionPath = undefined;
+        if (this.desktopRevision) {
+            this.revisionReview?.reset(); this.desktopRevision.replaceChildren(); this.desktopRevision = undefined;
+        }
+        if (!this.desktopSecondary) return;
+        if (this.desktopSecondary.dataset.desktopReview === 'symbols') this.symbolAudit?.dispose();
+        this.revisionReview?.reset();
+        this.desktopSecondary.remove(); this.desktopSecondary = undefined;
+        this.main.classList.remove('is-desktop-secondary');
+    }
+
+    private async switchDesktopMode(mode: DesktopMode, view: DesktopProjectView): Promise<void> {
+        this.sourceActions?.closeSelection();
+        this.clearDesktopSecondary();
+        this.toolbarMenu.close(); this.toolbarPanel.close();
+        if (mode === 'manuscript' || mode === 'drafts') {
+            this.prepareToolbarView('menu');
+            this.updateToolbarLabels();
+            const filter = this.root.querySelector<HTMLInputElement>('#reader-page-filter');
+            if (filter) filter.value = '';
+            this.renderNavigation();
+            if (!this.readingOnly && !this.navigationPages().length) {
+                this.pageRequestId++;
+                this.pageAnalysis?.cancel(); this.formulaLayout?.dispose(); this.disposeMermaid?.();
+                this.page = undefined; this.currentPath = ''; this.selectedPagePaths = []; this.selectionAnchorPath = '';
+                this.symbolAuditReportOpen = false; this.article.classList.remove('is-loading', 'is-symbol-audit-report');
+                this.pageTitle.replaceChildren(); this.article.replaceChildren();
+                readerText(this.article, () => mode === 'drafts'
+                    ? (this.uiLanguage === 'en' ? 'No drafts in this project yet.' : '此项目还没有草稿。')
+                    : (this.uiLanguage === 'en' ? 'No manuscript pages in this project yet.' : '此项目还没有书稿。'));
+                this.updateDraftToolbarAvailability(); this.desktop?.sync();
+            }
+            return;
+        }
+        if (!this.state?.available || this.readingOnly) return;
+        if (mode === 'seminar') {
+            this.prepareToolbarView('menu');
+            this.main.classList.add('is-desktop-secondary');
+            const page = document.createElement('section'); page.className = 'desktop-secondary desktop-seminar-page';
+            this.main.append(page); this.desktopSecondary = page; this.main.scrollTop = 0;
+            this.desktop?.seminar.mount(page);
+            return;
+        }
+        if (mode === 'lean') {
+            this.prepareToolbarView('lean');
+            if (view.leanId && view.leanPath && this.state.pages.some(page => page.filePath === view.leanPath)) {
+                if (this.currentPath !== view.leanPath) {
+                    await this.openPage(view.leanPath, 'push', '', false, undefined, false, true);
+                }
+                await this.leanReview.open(view.leanId, undefined, undefined, true);
+            } else await this.leanReview.openPageQueue(undefined, true);
+            return;
+        }
+        if (mode === 'revision') {
+            this.prepareToolbarView('panel');
+            const section = view.revisionView || 'changes';
+            if (section === 'changes') {
+                const queue = this.root.querySelector<HTMLElement>('#desktop-revision-queue');
+                if (queue) { this.desktopRevision = queue; this.revisionReview.mount(queue, true); }
+            } else {
+                this.main.classList.add('is-desktop-secondary');
+                const page = document.createElement('section'); page.className = 'desktop-secondary desktop-review-page';
+                page.dataset.desktopReview = section;
+                this.main.append(page); this.desktopSecondary = page; this.main.scrollTop = 0;
+                if (section === 'propositions') this.mountDesktopPropositions(page, view);
+                else this.mountDesktopSymbolAudit(page);
+            }
+            return;
+        }
+        const edition = view.editionView || 'publication';
+        this.prepareToolbarView(edition);
+        this.main.classList.add('is-desktop-secondary');
+        const page = document.createElement('section'); page.className = 'desktop-secondary';
+        this.main.append(page); this.desktopSecondary = page; this.main.scrollTop = 0;
+        if (edition === 'archive') {
+            await this.archive.open(page, () => { void this.desktop?.selectMode('manuscript'); });
+        } else {
+            await this.publication.open(page, () => { void this.desktop?.selectMode('manuscript'); });
+        }
+    }
+
+    private mountDesktopPropositions(container: HTMLElement, view: DesktopProjectView): void {
+        const state = this.state!;
+        const pages = state.pages.filter(page => page.documentMode !== 'draft');
+        const header = document.createElement('header'), heading = document.createElement('h1'), chapters = document.createElement('select');
+        readerText(heading, () => this.dictionary().propositions);
+        readerAttribute(chapters, 'aria-label', () => this.uiLanguage === 'zh' ? '选择章节' : 'Choose chapter');
+        for (const page of pages) {
+            const option = document.createElement('option');
+            option.value = page.filePath; option.textContent = page.displayHeading || page.title || page.filePath;
+            chapters.append(option);
+        }
+        chapters.value = [view.revisionPath, this.currentPath, pages[0]?.filePath].find(path => pages.some(page => page.filePath === path)) || '';
+        header.append(heading, chapters);
+        const content = document.createElement('div'); content.className = 'desktop-proposition-content';
+        container.append(header, content);
+        const analysis = this.desktopPropositionAnalysis = new ReaderPageAnalysis(readerFetch);
+        const render = async () => {
+            analysis.cancel();
+            const path = chapters.value;
+            view.revisionPath = path;
+            this.desktop?.sync();
+            this.desktopPropositionPath = path;
+            const current = () => container.isConnected && this.desktopSecondary === container && this.state?.projectId === state.projectId && chapters.value === path;
+            content.replaceChildren(this.emptyState(this.uiLanguage === 'zh' ? '正在读取命题…' : 'Loading propositions…'));
+            if (!path) { content.replaceChildren(this.emptyState(this.dictionary().propositionReviewEmpty)); return; }
+            try {
+                const page = await this.fetchJson<ReaderPagePayload>('/api/page?path=' + encodeURIComponent(path));
+                if (!current()) return;
+                this.propositionReview.render(content, this.currentPropositionReviewItems(page));
+                if (page.analysisPending && page.sourceHash && state.projectId && state.requestToken) {
+                    analysis.bind({ filePath: path, sourceHash: page.sourceHash, project: state.projectId, token: state.requestToken, revision: page.revision }, result => {
+                        if (!current()) return;
+                        page.dependencyMarkers = result.dependencyMarkers;
+                        this.propositionReview.render(content, this.currentPropositionReviewItems(page));
+                    });
+                }
+            } catch (error) { if (current()) content.replaceChildren(this.emptyState(String(error))); }
+        };
+        chapters.addEventListener('change', () => { void render(); });
+        void render();
+    }
+
+    private mountDesktopSymbolAudit(container: HTMLElement): void {
+        const header = document.createElement('header'), heading = document.createElement('h1');
+        readerText(heading, () => this.dictionary().symbolAudit);
+        header.append(heading);
+        const controls = document.createElement('div'); controls.className = 'desktop-symbol-audit-controls';
+        container.replaceChildren(header, controls);
+        this.renderSymbolAudit(controls);
     }
 
     private async startReading(): Promise<void> {
@@ -834,6 +1007,8 @@ class ReaderApplication {
             '<button id="reader-create-page" class="icon-button" type="button"></button>',
             '</div>',
             '<nav id="reader-page-nav" class="reader-page-nav"></nav>',
+            '<div id="desktop-lean-queue" class="desktop-lean-queue"></div>',
+            '<div id="desktop-revision-queue" class="desktop-revision-queue"></div>',
             '</aside>',
             '<main id="reader-main" class="reader-main">',
             '<div class="reader-chrome">',
@@ -877,6 +1052,8 @@ class ReaderApplication {
             targets: () => this.uncommitted.targets(), hasChanges: () => this.uncommitted.hasChanges(), request: readerFetch,
             reveal: target => revealExerciseTarget(target),
             render: (source, previous) => renderFormalDocument(this.markdown, source, { currentFilePath: this.page?.filePath || '', labels: previous?.labels || this.page?.labels || {}, pages: previous?.pages || this.state?.pages || [], language: this.state?.language || 'zh' }).html,
+            currentSource: () => this.desktop ? this.page?.content : undefined,
+            currentArticle: () => this.desktop ? this.article : undefined,
             beforeOpen: () => this.prepareToolbarView('change-preview')
         });
         this.documentHistory = new ReaderDocumentHistory({
@@ -938,7 +1115,7 @@ class ReaderApplication {
                 try {
                     const page = this.page, projectId = this.state?.projectId;
                     if (!page || page.filePath !== location.filePath) throw new Error('The reference page has changed.');
-                    const context = await this.fetchJson<{ projectRoot: string }>('/api/plugin-context');
+                    const context = this.desktop ? { projectRoot: this.state?.rootPath || '' } : await this.fetchJson<{ projectRoot: string }>('/api/plugin-context');
                     if (page !== this.page || projectId !== this.state?.projectId) throw new Error('The reference page has changed.');
                     await referenceReaderInConversation([readerReference({ source: page.content,
                         projectRoot: context.projectRoot, title: page.page?.title || location.filePath }, location, markdown)]);
@@ -947,6 +1124,24 @@ class ReaderApplication {
                     this.reportLive(this.dictionary().sourceActionFailed);
                     throw error;
                 }
+            },
+            canTemporaryDiscussion: () => !!this.desktop && !!this.state?.rootPath,
+            temporaryDiscussion: async (location, markdown) => {
+                const page = this.page, root = this.state?.rootPath;
+                if (!this.desktop || !page || page.filePath !== location.filePath || !root) throw new Error('The reference page has changed.');
+                this.desktop.openTemporaryDiscussion([readerReference({ source: page.content, projectRoot: root,
+                    title: page.page?.title || location.filePath }, location, markdown)]);
+            },
+            canSeminar: () => !!this.desktop && !!this.state?.rootPath && !this.readingOnly,
+            seminar: async (location, markdown) => {
+                const page = this.page;
+                if (!this.desktop || !page || page.filePath !== location.filePath || this.readingOnly) throw new Error('The seminar source page changed.');
+                const text = readerReferenceMarkdown(page.content, location, markdown);
+                if (text.length > this.desktop.seminarSourceLimit) {
+                    const message = this.uiLanguage === 'zh' ? '所选内容过长，请缩小研讨选区。' : 'Select a smaller passage for the seminar.';
+                    this.reportLive(message); throw new Error(message);
+                }
+                await this.desktop.openSeminar({ ...location, title: (page.page?.title || location.filePath).slice(0, 200), text });
             },
             labels: () => {
                 const dictionary = this.dictionary();
@@ -964,9 +1159,11 @@ class ReaderApplication {
                     copied: dictionary.copied,
                     noDefinitions: dictionary.noDefinitions,
                     refineDefinitionQuery: dictionary.refineDefinitionQuery,
-                    reference: dictionary.reference,
+                    reference: this.desktop ? (this.uiLanguage === 'zh' ? '加入主会话' : 'Add to main conversation') : dictionary.reference,
                     failed: dictionary.sourceActionFailed,
-                    referenceUnavailable: dictionary.referenceUnavailable
+                    referenceUnavailable: dictionary.referenceUnavailable,
+                    temporaryDiscussion: this.uiLanguage === 'zh' ? '临时讨论' : 'Temporary discussion',
+                    seminar: this.uiLanguage === 'zh' ? '开启研讨会' : 'Open seminar'
                 };
             }
         });
@@ -1003,20 +1200,30 @@ class ReaderApplication {
                 return () => { figures(); assets(); diagrams(); };
             },
             locate: source => {
+                this.desktop?.enteredMode('manuscript');
                 this.leanReview.close(false);
                 void this.openPage(source.filePath, 'push', '', false, { line: source.startLine });
             },
-            navigatePage: filePath => this.openPage(filePath, 'push'),
+            navigatePage: filePath => this.openPage(filePath, 'push', '', false, undefined, false, true),
             canAssist: canReferenceReaderInConversation,
             assist: referenceReaderInConversation,
+            activated: (id, filePath) => this.desktop?.enteredMode('lean', id, filePath),
+            closed: () => this.desktop?.enteredMode('manuscript'),
+            queueContainer: () => this.desktop ? this.root.querySelector<HTMLElement>('#desktop-lean-queue') || undefined : undefined,
+            aiReview: () => this.desktop?.leanAiReview,
             report: message => this.reportLive(message)
         });
         this.root.querySelector('#reader-lean-review')?.addEventListener('click', event => {
+            if (this.desktop) { void this.desktop.selectMode('lean'); return; }
             this.prepareToolbarView('lean'); void this.leanReview.openPageQueue(event.currentTarget as HTMLElement);
         });
         this.leanPopover = new ReaderLeanPopover({
             fetchAnchor: id => this.fetchJson<ReaderLeanAnchorPayload>('/api/lean?id=' + encodeURIComponent(id)),
-            openReview: (id, marker) => { this.prepareToolbarView('lean'); void this.leanReview.open(id, marker); },
+            openReview: (id, marker) => {
+                this.desktop?.enteredMode('lean', id, this.currentPath);
+                this.clearDesktopSecondary();
+                this.prepareToolbarView('lean'); void this.leanReview.open(id, marker, undefined, !!this.desktop);
+            },
             labels: () => {
                 const dictionary = this.dictionary();
                 return {
@@ -1036,9 +1243,9 @@ class ReaderApplication {
             }
         });
         this.archive = new ReaderArchive(() => ({ language: this.uiLanguage, manuscriptLanguage: this.state?.language || 'zh', currentPath: this.currentPath, token: this.state?.requestToken || '', project: this.state?.projectId || '' }));
-        this.root.querySelector('#reader-archive')?.addEventListener('click', () => { this.prepareToolbarView('archive'); void this.archive.open(); });
+        this.root.querySelector('#reader-archive')?.addEventListener('click', () => { if (this.desktop) this.desktop.selectEdition('archive'); else { this.prepareToolbarView('archive'); void this.archive.open(); } });
         this.publication = new ReaderPublication(() => ({ language: this.uiLanguage, manuscriptLanguage: this.state?.language || 'zh', token: this.state?.requestToken || '', project: this.state?.projectId || '' }));
-        this.root.querySelector('#reader-publication')?.addEventListener('click', () => { this.prepareToolbarView('publication'); void this.publication.open(); });
+        this.root.querySelector('#reader-publication')?.addEventListener('click', () => { if (this.desktop) this.desktop.selectEdition('publication'); else { this.prepareToolbarView('publication'); void this.publication.open(); } });
         this.createPage = new ReaderCreatePage(this.root.querySelector<HTMLButtonElement>('#reader-create-page')!, {
             context: () => ({ projectId: this.state?.projectId || null, requestToken: this.state?.requestToken,
                 language: this.uiLanguage, manuscriptLanguage: this.state?.language || 'zh', currentPath: this.currentPath, revision: this.state?.revision }),
@@ -1067,6 +1274,11 @@ class ReaderApplication {
             setBaseline: base => this.uncommitted.setReviewBase(base),
             pages: () => this.state?.pages || [],
             locate: (filePath, line) => {
+                if (this.desktop?.mode === 'revision') {
+                    if (filePath === this.currentPath && line) this.scrollToSourceLocation({ line });
+                    else if (filePath !== this.currentPath) void this.openPage(filePath, 'push', '', false, line ? { line } : undefined);
+                    return;
+                }
                 if (line && filePath === this.page?.filePath) {
                     this.toolbarPanel.close();
                     this.scrollToSourceLocation({ line });
@@ -1081,12 +1293,14 @@ class ReaderApplication {
                 return 'Lean · ' + leanStatusLabel(this.uiLanguage, 'build', marker.leanStatus?.build);
             },
             openLean: id => {
+                this.desktop?.enteredMode('lean', id, this.currentPath);
+                this.clearDesktopSecondary();
                 this.prepareToolbarView('lean');
-                void this.leanReview.open(id, this.root.querySelector<HTMLElement>('#reader-lean-review') || undefined);
+                void this.leanReview.open(id, this.root.querySelector<HTMLElement>('#reader-lean-review') || undefined, undefined, !!this.desktop);
             },
             canCompare: () => !!this.uncommitted.targets().length,
             compare: trigger => { void this.changeNavigation.compareFirstChange(trigger); },
-            close: () => this.toolbarPanel.close(true),
+            close: () => { if (this.desktop?.mode === 'revision') void this.desktop.selectMode('manuscript'); else this.toolbarPanel.close(true); },
             reposition: () => this.toolbarPanel.reposition()
         });
         this.propositionReview = new ReaderPropositionReview({
@@ -1124,7 +1338,11 @@ class ReaderApplication {
     }
 
     private get readingOnly(): boolean { return this.state?.mode === 'reading'; }
-    private navigationFilterLabel(): string { return this.readingOnly ? (this.uiLanguage === 'en' ? 'Filter documents' : '筛选文档') : this.dictionary().search; }
+    private navigationFilterLabel(): string {
+        if (this.readingOnly) return this.uiLanguage === 'en' ? 'Filter documents' : '筛选文档';
+        if (this.desktop?.mode === 'drafts') return this.uiLanguage === 'en' ? 'Filter drafts' : '筛选草稿';
+        return this.dictionary().search;
+    }
 
     private get uiLanguage(): Language { return readerPreferences.snapshot().language; }
 
@@ -1163,7 +1381,7 @@ class ReaderApplication {
         if (url.startsWith('/api/symbol-audit') && this.state?.requestToken) {
             headers['x-math-workspace-token'] = this.state.requestToken;
         }
-        if ((url === '/api/document-state' || url === '/api/projects/recent/remove' || url === '/api/reading/only') && this.state?.requestToken) {
+        if ((url === '/api/document-state' || url === '/api/projects/recent/remove' || url === '/api/projects/close' || url === '/api/reading/only') && this.state?.requestToken) {
             headers['x-math-workspace-token'] = this.state.requestToken;
         }
         const response = await readerFetch(url, {
@@ -1221,6 +1439,7 @@ class ReaderApplication {
 
     private applyState(state: ReaderState): void {
         const projectChanged = this.state?.projectId !== state.projectId;
+        if (projectChanged && this.desktop) this.clearDesktopSecondary();
         this.pageAnalysis?.cancel();
         if (projectChanged || this.state?.requestToken !== state.requestToken) this.uncommitted?.bind();
         const formulaContextChanged = projectChanged || this.state?.requestToken !== state.requestToken || this.state?.language !== state.language;
@@ -1251,6 +1470,7 @@ class ReaderApplication {
         this.renderNavigation((this.root.querySelector('#reader-page-filter') as HTMLInputElement).value);
         this.updateToolbarLabels();
         readerViewStateChanged();
+        this.desktop?.sync();
         if (!projectChanged) this.bindPageAnalysis();
     }
 
@@ -1341,25 +1561,31 @@ class ReaderApplication {
     }
 
     private async chooseProject(url: string, value: unknown = {}): Promise<void> {
+        if (this.projectSelectionPending) return;
+        this.projectSelectionPending = true;
         try {
             const state = await this.postJson<ReaderState>(url, value);
-            this.applyState(state);
-            if (!state.available) {
-                this.renderProjectLauncher(() => this.dictionary().projectSelectionCancelled);
-                return;
-            }
-            this.root.querySelector('.reader-shell')?.classList.remove('is-project-launcher');
+            const unchanged = !!state.available && !!this.state?.available && state.rootPath === this.state.rootPath && state.mode === this.state.mode;
+            if (unchanged) { this.applyState(state); return; }
+            ++this.pageRequestId;
             this.page = undefined;
             this.currentPath = '';
+            this.selectedPagePaths = []; this.selectionAnchorPath = '';
             this.pageHistory = [];
             this.historyIndex = -1;
             readerHistory('replace', {}, window.location.pathname);
+            this.applyState(state);
+            if (!state.available) {
+                this.renderProjectLauncher(url === '/api/projects/pick' && !state.configurationError ? () => this.dictionary().projectSelectionCancelled : '');
+                return;
+            }
+            this.root.querySelector('.reader-shell')?.classList.remove('is-project-launcher');
             await this.openInitialPage();
             this.installRealtimeUpdates();
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
-            this.renderProjectLauncher(message);
-        }
+            if (this.state?.available) this.reportLive(message); else this.renderProjectLauncher(message);
+        } finally { this.projectSelectionPending = false; }
     }
 
     private updateExpandReaderButton(): void {
@@ -1373,6 +1599,13 @@ class ReaderApplication {
     private updateToolbarLabels(): void {
         const dictionary = this.dictionary();
         this.toolbarMenu?.updateLabels();
+        if (this.desktop) {
+            const display = this.root.querySelector<HTMLElement>('#reader-display-tools');
+            if (display) {
+                const label = this.uiLanguage === 'zh' ? '阅读显示' : 'Reading display';
+                display.dataset.readerTooltip = label; display.setAttribute('aria-label', label);
+            }
+        }
         readerAttribute(this.root.querySelector('#reader-sidebar'), 'aria-label', () => this.readingOnly ? (this.uiLanguage === 'en' ? 'Document navigation' : '文档导航') : this.dictionary().projectNavigation);
         const filter = this.root.querySelector<HTMLInputElement>('#reader-page-filter');
         if (filter) { readerAttribute(filter, 'placeholder', () => this.navigationFilterLabel()); readerAttribute(filter, 'aria-label', () => this.navigationFilterLabel()); }
@@ -1551,12 +1784,15 @@ class ReaderApplication {
 
     private setDraftCollectionCollapsed(collectionId: string, value: boolean, groupId?: string): void {
         const key = this.draftCollectionKey(collectionId, groupId);
-        if (value) this.expandedDraftCollections.delete(key);
-        else this.expandedDraftCollections.add(key);
-        try {
-            localStorage.setItem(DRAFT_COLLECTIONS_STORAGE_KEY, JSON.stringify([...this.expandedDraftCollections].sort()));
-        } catch (_error) {
-            // The in-memory setting still works in restricted browser contexts.
+        if (this.desktop?.mode === 'drafts') this.desktop.setDraftGroupCollapsed(key, value);
+        else {
+            if (value) this.expandedDraftCollections.delete(key);
+            else this.expandedDraftCollections.add(key);
+            try {
+                localStorage.setItem(DRAFT_COLLECTIONS_STORAGE_KEY, JSON.stringify([...this.expandedDraftCollections].sort()));
+            } catch (_error) {
+                // The in-memory setting still works in restricted browser contexts.
+            }
         }
         const filter = this.root.querySelector('#reader-page-filter') as HTMLInputElement | null;
         this.renderNavigation(filter?.value || '');
@@ -1568,7 +1804,16 @@ class ReaderApplication {
     }
 
     private defaultPagePath(): string {
-        return this.state?.pages.find(page => page.documentMode !== 'draft')?.filePath || '';
+        const pages = this.state?.pages || [];
+        if (this.desktop?.mode === 'drafts') return pages.find(page => page.documentMode === 'draft')?.filePath || '';
+        return pages.find(page => page.documentMode !== 'draft')?.filePath || (this.desktop ? pages[0]?.filePath || '' : '');
+    }
+
+    private navigationPages(): ReaderPage[] {
+        const pages = this.state?.pages || [];
+        if (this.desktop?.mode === 'drafts') return pages.filter(page => page.documentMode === 'draft');
+        if (this.desktop?.mode === 'manuscript') return pages.filter(page => page.documentMode !== 'draft');
+        return pages;
     }
 
     private formalSelectedPagePaths(): string[] {
@@ -1577,7 +1822,7 @@ class ReaderApplication {
     }
 
     private setNavigationSelection(filePaths: string[], anchor = filePaths[0] || ''): void {
-        const known = new Set(this.state?.pages.map(page => page.filePath) || []);
+        const known = new Set(this.navigationPages().map(page => page.filePath));
         this.selectedPagePaths = [...new Set(filePaths)].filter(filePath => known.has(filePath));
         this.selectionAnchorPath = this.selectedPagePaths.includes(anchor) ? anchor : (this.selectedPagePaths[0] || '');
         this.renderNavigation((this.root.querySelector('#reader-page-filter') as HTMLInputElement | null)?.value || '');
@@ -1587,8 +1832,8 @@ class ReaderApplication {
         if (!this.state || !this.pageForPath(filePath)) return;
         const additive = event.metaKey || event.ctrlKey;
         let next: string[];
-        if (event.shiftKey && this.selectionAnchorPath && this.pageForPath(this.selectionAnchorPath)) {
-            const paths = this.state.pages.map(page => page.filePath);
+        if (event.shiftKey && this.selectionAnchorPath && this.navigationPages().some(page => page.filePath === this.selectionAnchorPath)) {
+            const paths = this.navigationPages().map(page => page.filePath);
             const start = paths.indexOf(this.selectionAnchorPath);
             const end = paths.indexOf(filePath);
             const [from, to] = start <= end ? [start, end] : [end, start];
@@ -1739,7 +1984,7 @@ class ReaderApplication {
         const groups: NavigationGroup[] = [];
         const draftCollections = new Map<string, NavigationGroup>();
         let previousGroup: NavigationGroup | undefined;
-        this.state.pages.filter(page => (
+        this.navigationPages().filter(page => (
             !normalized || normalizeQuery((page.displayHeading || page.title) + ' ' + page.filePath).includes(normalized)
         )).forEach(page => {
             const book = page.bookTitle || page.bookKey || this.state?.rootName || '';
@@ -1813,7 +2058,8 @@ class ReaderApplication {
         readerText(summary, summaryText);
         readerAttribute(summary, 'title', summaryText);
 
-        const collapsed = !filtering && !this.expandedDraftCollections.has(this.draftCollectionKey(collectionId, groupId));
+        const key = this.draftCollectionKey(collectionId, groupId);
+        const collapsed = !filtering && (this.desktop?.mode === 'drafts' ? this.desktop.draftGroupCollapsed(key) : !this.expandedDraftCollections.has(key));
         const toggle = document.createElement('button');
         toggle.type = 'button';
         toggle.className = 'reader-nav-group-toggle' + (collapsed ? ' is-collapsed' : '');
@@ -1903,7 +2149,8 @@ class ReaderApplication {
         anchor = '',
         preserveScroll = false,
         sourceLocation?: ReaderSourceLocation,
-        keepRevisionReview = false
+        keepRevisionReview = false,
+        leanNavigation = false
     ): Promise<void> {
         if (this.openingSelection) return;
         if (!this.state || (!this.readingOnly && !this.state.pages.some(page => page.filePath === filePath))) return;
@@ -1931,6 +2178,13 @@ class ReaderApplication {
             const page = await this.fetchJson<ReaderPagePayload>('/api/page?path=' + encodeURIComponent(filePath));
             if (requestId !== this.pageRequestId) return;
             if (this.readingOnly && page.readingPages) this.state = { ...this.state!, pages: page.readingPages, revision: page.revision };
+            if (this.desktop && !this.readingOnly && (this.desktop.mode === 'manuscript' || this.desktop.mode === 'drafts')) {
+                const mode = page.page.documentMode === 'draft' ? 'drafts' : 'manuscript';
+                if (mode !== this.desktop.mode) {
+                    this.desktop.enteredMode(mode); this.updateToolbarLabels();
+                    this.selectedPagePaths = [filePath]; this.selectionAnchorPath = filePath;
+                }
+            }
             this.page = page;
             this.documentHistory?.update();
             this.currentPath = filePath;
@@ -1950,6 +2204,8 @@ class ReaderApplication {
                 this.main.scrollTop = preserveScroll ? previousScroll : 0;
             }
             readerViewStateChanged();
+            this.desktop?.sync(true);
+            if (this.desktop?.mode === 'lean' && !leanNavigation && !this.main.classList.contains('is-lean-review')) void this.leanReview.openPageQueue(undefined, true);
         } catch (error) {
             if (requestId === this.pageRequestId) throw error;
         } finally {
@@ -2200,6 +2456,9 @@ class ReaderApplication {
     private openPanel(view: string, trigger: HTMLElement): void {
         if (this.readingOnly && view !== 'contents') return;
         if (!this.state) return;
+        if (this.desktop && ['revision-review', 'propositions', 'symbol-audit'].includes(view)) {
+            this.desktop.selectRevision(view === 'revision-review' ? 'changes' : view === 'propositions' ? 'propositions' : 'symbols'); return;
+        }
         if (this.page?.page.documentMode === 'draft'
             && ['definitions', 'symbols', 'propositions', 'symbol-audit'].includes(view)) return;
         this.prepareToolbarView('panel');
@@ -2390,12 +2649,12 @@ class ReaderApplication {
         }, 2200);
     }
 
-    private currentPropositionReviewItems(): ReaderPropositionReviewItem[] {
-        if (!this.page) return [];
-        return Object.entries(this.page.dependencyMarkers || {})
+    private currentPropositionReviewItems(page = this.page): ReaderPropositionReviewItem[] {
+        if (!page) return [];
+        return Object.entries(page.dependencyMarkers || {})
             .filter(([, marker]) => marker.kind === 'theorem-like')
             .map(([id, marker]) => {
-                const label = this.page?.labels[id];
+                const label = page.labels[id];
                 return {
                     id,
                     display: label?.display || id,
@@ -2407,6 +2666,11 @@ class ReaderApplication {
     }
 
     private openCurrentProposition(id: string): void {
+        if (this.desktop && this.desktopPropositionPath && this.desktopSecondary?.dataset.desktopReview === 'propositions') {
+            const path = this.desktopPropositionPath;
+            void this.desktop.selectMode('manuscript', false).then(() => this.openPage(path, 'push', 'formal-' + id));
+            return;
+        }
         const target = this.article.querySelector<HTMLElement>('#formal-' + id);
         if (!target) return;
         this.toolbarPanel.close();
@@ -2620,6 +2884,10 @@ class ReaderApplication {
     }
 
     private renderSymbolAudit(container: HTMLElement): void {
+        const project = this.state?.projectId, token = this.state?.requestToken;
+        const ensureProject = () => {
+            if (this.state?.projectId !== project || this.state?.requestToken !== token) throw new Error('The audit project has changed.');
+        };
         this.symbolAudit.render(container, {
             labels: () => {
                 const dictionary = this.dictionary();
@@ -2668,27 +2936,33 @@ class ReaderApplication {
                     actionFailed: dictionary.symbolAuditActionFailed
                 };
             },
-            getStatus: () => this.fetchJson<ReaderSymbolAuditStatus>('/api/symbol-audit'),
+            getStatus: () => { ensureProject(); return this.fetchJson<ReaderSymbolAuditStatus>('/api/symbol-audit'); },
             loadModels: async () => {
+                ensureProject();
                 const response = await this.fetchJson<{ models: ReaderSymbolAuditModel[] }>('/api/symbol-audit/models');
                 return response.models || [];
             },
             saveSettings: async settings => {
+                ensureProject();
                 const response = await this.postJson<{ status: ReaderSymbolAuditStatus }>('/api/symbol-audit', { action: 'settings', settings });
                 return response.status;
             },
             start: async force => {
+                ensureProject();
                 const response = await this.postJson<{ status: ReaderSymbolAuditStatus }>('/api/symbol-audit', { action: 'run', force });
                 return response.status;
             },
             cancel: async () => {
+                ensureProject();
                 const response = await this.postJson<{ status: ReaderSymbolAuditStatus }>('/api/symbol-audit', { action: 'cancel' });
                 return response.status;
             },
             openReport: () => void this.openSymbolAuditReport('push'),
             locate: (filePath, line) => {
                 this.toolbarPanel.close();
-                void this.openPage(filePath, 'push', '', false, { line });
+                if (this.desktop && this.desktopSecondary?.dataset.desktopReview === 'symbols') {
+                    void this.desktop.selectMode('manuscript', false).then(() => this.openPage(filePath, 'push', '', false, { line }));
+                } else void this.openPage(filePath, 'push', '', false, { line });
             },
             currentFilePath: () => this.page?.filePath,
             changed: () => this.toolbarPanel.reposition()
@@ -2696,6 +2970,17 @@ class ReaderApplication {
     }
 
     private async openSymbolAuditReport(historyMode: 'push' | 'replace' | 'pop' = 'push'): Promise<void> {
+        if (this.desktop && this.desktopSecondary?.dataset.desktopReview === 'symbols') {
+            const container = this.desktopSecondary, project = this.state?.projectId;
+            const status = await this.fetchJson<ReaderSymbolAuditStatus>('/api/symbol-audit');
+            if (container !== this.desktopSecondary || project !== this.state?.projectId || !status.report) return;
+            this.symbolAudit.dispose();
+            this.renderAuditReport(container, status, () => this.mountDesktopSymbolAudit(container), (filePath, line) => {
+                void this.desktop!.selectMode('manuscript', false).then(() => this.openPage(filePath, 'push', '', false, { line }));
+            });
+            this.main.scrollTop = 0;
+            return;
+        }
         this.formulaLayout?.invalidate();
         this.leanReview.close(false);
         if (!this.state?.available || !this.currentPath) return;
@@ -2726,19 +3011,22 @@ class ReaderApplication {
             if (historyMode === 'push') readerHistory('push', state, url);
             else readerHistory('replace', state, url);
         }
-        this.symbolAuditReport.render(this.article, status, {
+        this.renderAuditReport(this.article, status, () => this.closeSymbolAuditReport(), (filePath, line) => {
+            void this.openPage(filePath, 'push', '', false, { line });
+        });
+        this.main.scrollTop = 0;
+    }
+
+    private renderAuditReport(container: HTMLElement, status: ReaderSymbolAuditStatus, close: () => void, locate: (filePath: string, line: number) => void): void {
+        this.symbolAuditReport.render(container, status, {
             language: this.uiLanguage,
             uiLanguage: () => this.uiLanguage,
             sourceTitle: filePath => {
                 const page = this.state?.pages.find(candidate => candidate.filePath === filePath);
                 return page?.displayHeading || page?.title || filePath.split('/').pop() || filePath;
             },
-            locate: (filePath, line) => {
-                void this.openPage(filePath, 'push', '', false, { line });
-            },
-            close: () => this.closeSymbolAuditReport()
+            locate, close
         });
-        this.main.scrollTop = 0;
     }
 
     private closeSymbolAuditReport(): void {
@@ -2781,7 +3069,7 @@ class ReaderApplication {
     private installHandlers(): void {
         this.root.addEventListener('click', event => {
             const target = event.target as HTMLElement | null;
-            if (!target) return;
+            if (!target || target.closest('.desktop-agent')) return;
             if (target.closest('[data-reading-only]')) { void this.chooseProject('/api/reading/only'); return; }
             const projectPicker = target.closest<HTMLElement>('[data-project-picker]');
             const draftCollectionToggle = target.closest<HTMLButtonElement>('[data-draft-collection-toggle]');
@@ -2883,10 +3171,12 @@ class ReaderApplication {
         if (this.realtimeEvents) return;
         this.realtimeEvents = readerEvents();
         this.realtimeEvents.addEventListener('reader-reconnect', event => {
+            if (this.projectSelectionPending) return;
             // Refresh session metadata without replacing an in-flight navigation or its scroll position.
             this.applyState(JSON.parse(event.data) as ReaderState);
         });
         this.realtimeEvents.addEventListener('workspace-update', event => {
+            if (this.projectSelectionPending) return;
             let changedPaths: string[] = [];
             let revision: number | undefined;
             let initial = false;
@@ -2902,8 +3192,8 @@ class ReaderApplication {
             }
             if (initial && revision === this.state?.revision) return;
             if (assistancePaths) {
-                // Candidates have their own store; the event proves this exact revision
-                // contains only candidate metadata. Gaps and mixed changes keep the full path.
+                // Candidate and AI review records have their own stores. A contiguous
+                // metadata-only revision can keep the current source and editor mounted.
                 this.state = { ...this.state!, revision: revision! };
                 this.leanReview.contextChanged(assistancePaths);
                 return;
@@ -2913,6 +3203,7 @@ class ReaderApplication {
             const previousRevision = this.state?.revision;
             void this.refreshState().then(async () => {
                 if (requestId !== this.pageRequestId) return;
+                if (this.state?.available === false) { this.renderProjectLauncher(); return; }
                 if (this.state?.revision === previousRevision) this.leanReview.metadataChanged(changedPaths);
                 readerText(this.liveStatus, () => this.dictionary().live);
                 window.setTimeout(() => { this.liveStatus.textContent = ''; }, 1200);

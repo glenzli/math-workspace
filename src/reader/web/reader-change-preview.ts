@@ -1,12 +1,15 @@
 import type { ReaderGitPrevious } from '../git-change-types';
 import type { ReaderLabel, ReaderPage } from './formal-renderer';
 import { readerIconAction, describeReaderIconAction } from './reader-icons';
+import { renderPassageDiff } from './desktop-passage-diff';
 
 type Preview = ReaderGitPrevious<ReaderLabel, ReaderPage>;
 export interface ReaderChangePreviewHost {
     context(): { filePath: string; sourceHash?: string; commit?: string; reviewBase?: string; project: string; token: string; language: 'zh' | 'en' } | undefined;
     request(route: string, init?: RequestInit): Promise<Response>;
     render(source: string, previous?: Preview): string;
+    currentSource?(): string | undefined;
+    currentArticle?(): HTMLElement | undefined;
     beforeOpen(): void;
     route?(): string;
     title?(): string;
@@ -52,6 +55,7 @@ export class ReaderChangePreview {
         if (this.panel) { if (this.payload) this.render(); this.place(); return; }
         this.host.beforeOpen(); this.identity = this.contextIdentity(); this.moved = false;
         const panel = this.panel = document.createElement('section'); panel.className = 'reader-change-preview'; panel.id = 'reader-change-preview';
+        panel.classList.toggle('is-paired', this.host.currentSource?.() !== undefined);
         panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-modal', 'false'); panel.setAttribute('aria-labelledby', 'reader-change-preview-heading');
         const header = document.createElement('header'), handle = document.createElement('div'), heading = document.createElement('h2');
         handle.className = 'reader-change-preview-grip'; handle.dataset.previewDrag = 'true'; handle.tabIndex = 0; handle.setAttribute('role', 'button');
@@ -103,7 +107,7 @@ export class ReaderChangePreview {
     }
     private translate(): void {
         if (!this.panel) return;
-        this.panel.querySelector('h2')!.textContent = this.host.title?.() || this.t('此处的旧稿', 'Previous content here');
+        this.panel.querySelector('h2')!.textContent = this.host.title?.() || (this.panel.classList.contains('is-paired') ? this.t('此处的修改对照', 'Compare this passage') : this.t('此处的旧稿', 'Previous content here'));
         this.panel.querySelector('[data-preview-drag]')!.setAttribute('aria-label', this.t('移动旧稿窗口：拖动或用方向键，Home 回到原处', 'Move previous-content window: drag or use arrow keys; Home resets position'));
         describeReaderIconAction(this.panel.querySelector<HTMLButtonElement>('[data-preview-close]')!, this.t('关闭旧稿窗口', 'Close previous content'));
         const reviewBase = this.host.context()?.reviewBase;
@@ -111,6 +115,7 @@ export class ReaderChangePreview {
         const commit = this.payload?.commit;
         this.panel.querySelector<HTMLElement>('[data-preview-description]')!.textContent = (this.host.description?.() || baseline + (commit && commit !== 'empty' ? ' · ' + commit.slice(0, 8) : ''))
             + (this.status === 'ready' ? this.insertion ? this.t(' · 此处为新增内容，显示相邻旧稿', ' · Added here; showing adjacent old context') : this.t(' · 对照正文，可拖动标题移开窗口', ' · Compare with the page; drag the title to move') : '');
+        for (const label of this.panel.querySelectorAll<HTMLElement>('[data-preview-side]')) label.textContent = label.dataset.previewSide === 'before' ? this.t('旧稿', 'Previous') : this.t('当前稿', 'Current');
         this.panel.querySelectorAll<HTMLButtonElement>('[data-preview-expand]').forEach(button => {
             const direction = button.dataset.previewExpand;
             button.textContent = direction === 'before' ? this.t('↑ 向前展开旧稿', '↑ Earlier context') : direction === 'after' ? this.t('↓ 向后展开旧稿', '↓ Later context') : this.t('显示完整旧稿', 'Show full previous manuscript');
@@ -133,14 +138,13 @@ export class ReaderChangePreview {
             if (this.status === 'failed') {
                 const retry = document.createElement('button'); retry.type = 'button'; retry.dataset.previewRetry = 'true'; retry.addEventListener('click', () => void this.read()); this.body.append(retry);
             }
+            if (this.status === 'new-file' && this.panel.classList.contains('is-paired')) this.body.append(this.currentPane(true));
             this.translate(); return;
         }
         const article = document.createElement('div'); article.className = 'reader-article';
         article.innerHTML = this.host.render(this.payload!.content!, this.payload);
-        article.querySelectorAll('[id]').forEach(element => element.removeAttribute('id'));
-        article.querySelectorAll('button, iframe, script').forEach(element => element.remove());
-        article.querySelectorAll('a').forEach(link => link.replaceWith(...Array.from(link.childNodes)));
-        this.body.append(article); this.blocks = Array.from(article.children) as HTMLElement[];
+        this.cleanPreview(article);
+        this.blocks = Array.from(article.children) as HTMLElement[];
         const start = Number(this.target.dataset.sourceStartLine || 1), end = Number(this.target.dataset.sourceEndLine || start);
         const hunks = this.payload?.hunks || [];
         const matching = hunks.filter(hunk => hunk.count ? hunk.startLine <= end && hunk.startLine + hunk.count - 1 >= start : hunk.startLine + 1 >= start && hunk.startLine + 1 <= end);
@@ -148,6 +152,14 @@ export class ReaderChangePreview {
         const from = Math.max(1, matching.length ? Math.min(...matching.map(hunk => hunk.beforeStartLine)) : start);
         const to = Math.max(from, ...matching.map(hunk => hunk.beforeStartLine + Math.max(1, hunk.beforeCount) - 1));
         this.insertion = !!matching.length && matching.every(hunk => hunk.beforeCount === 0);
+        const currentSource = this.host.currentSource?.();
+        if (currentSource !== undefined) {
+            const pair = document.createElement('div'); pair.className = 'desktop-passage-pair';
+            const previous = this.previewPane('before'); previous.append(article);
+            pair.append(previous, this.currentPane(matching.some(hunk => hunk.count > 0)));
+            this.body.append(pair);
+            if (matching.length) this.body.append(renderPassageDiff(this.payload!.content!, currentSource, matching, this.t('查看源码增删', 'Show source additions and deletions')));
+        } else this.body.append(article);
         const sourceBlocks = Array.from(article.querySelectorAll<HTMLElement>('[data-source-start-line]'));
         let focused = sourceBlocks.filter(element => Number(element.dataset.sourceStartLine) <= to && Number(element.dataset.sourceEndLine || element.dataset.sourceStartLine) >= from);
         focused = focused.filter(element => !focused.some(child => child !== element && element.contains(child)));
@@ -159,6 +171,31 @@ export class ReaderChangePreview {
         this.showContext(); this.translate();
         this.body.scrollTop = 0;
         if (focused[0]) this.body.scrollTop = Math.max(0, focused[0].getBoundingClientRect().top - this.body.getBoundingClientRect().top - 48);
+    }
+
+    private cleanPreview(article: HTMLElement): void {
+        article.querySelectorAll('[id]').forEach(element => element.removeAttribute('id'));
+        article.querySelectorAll('button, iframe, script').forEach(element => element.remove());
+        article.querySelectorAll('a').forEach(link => link.replaceWith(...Array.from(link.childNodes)));
+    }
+
+    private previewPane(side: 'before' | 'current'): HTMLElement {
+        const pane = document.createElement('section'); pane.className = 'desktop-passage-pane is-' + side;
+        const label = document.createElement('h3'); label.dataset.previewSide = side; pane.append(label); return pane;
+    }
+
+    private currentPane(changed: boolean): HTMLElement {
+        const pane = this.previewPane('current');
+        const current = document.createElement('div'); current.className = 'reader-article';
+        const target = this.target;
+        if (target && this.host.currentArticle?.()?.contains(target)) {
+            const copy = target.cloneNode(true) as HTMLElement;
+            copy.removeAttribute('id'); copy.classList.remove('has-uncommitted-change', 'has-uncommitted-deletion', 'is-current-change');
+            copy.classList.add(changed ? 'is-current-passage-change' : 'is-preview-location');
+            copy.querySelectorAll('.has-uncommitted-change, .has-uncommitted-deletion, .is-current-change').forEach(element => element.classList.remove('has-uncommitted-change', 'has-uncommitted-deletion', 'is-current-change'));
+            current.append(copy); this.cleanPreview(current);
+        }
+        pane.append(current); return pane;
     }
     private showContext(): void { this.blocks.forEach((block, index) => { block.hidden = index < this.start || index >= this.end; }); }
     private expand(direction: 'before' | 'after' | 'all'): void {

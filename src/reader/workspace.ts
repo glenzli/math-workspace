@@ -19,7 +19,7 @@ const SOURCE_EVENT_MAX_ENTRIES = 4096;
 const SOURCE_EVENT_MAX_BYTES = 8 * 1024 * 1024;
 interface SourceEventBudget { entries: number }
 function isLeanReviewMetadataPath(filePath: string): boolean {
-    return /^\.math-workspace\/(?:lean-audits|lean-reviews|lean-review-evidence|lean-assistance)\/h-[0-9a-f]{16,32}\.json$/i.test(toPosix(filePath));
+    return /^\.math-workspace\/(?:lean-audits|lean-reviews|lean-review-evidence|lean-assistance|lean-ai-reviews)\/h-[0-9a-f]{16,32}\.json$/i.test(toPosix(filePath));
 }
 
 export interface WorkspaceSnapshot {

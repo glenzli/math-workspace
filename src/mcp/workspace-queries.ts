@@ -21,6 +21,7 @@ const MAX_GRAPH_NODES = 72;
 
 export interface WorkspaceQueryOptions {
     rootPath?: string;
+    boundRoot?: string;
     symbolAuditStatePath?: string;
 }
 
@@ -388,6 +389,7 @@ export class WorkspaceQueries {
 
     private async resolveRoot(projectRoot?: string): Promise<string> {
         const rootPath = await findMathWorkspaceRoot(path.resolve(projectRoot || this.options.rootPath || process.cwd()));
+        if (this.options.boundRoot && rootPath !== this.options.boundRoot) throw new Error('This Math Workspace connection belongs to a different project.');
         if (rootPath) return rootPath;
         throw new Error('No Math Workspace project was found at or above that path. Run `math-workspace init` first.');
     }

@@ -2977,9 +2977,11 @@ async function openReader(args: string[]): Promise<void> {
     await runReader({ rootPath: options.rootPath || ROOT, port: options.port });
 }
 
-function parseReaderMcpArgs(args: string[]): { rootPath?: string; port: number; help?: boolean } {
+function parseReaderMcpArgs(args: string[]): { rootPath?: string; port: number; desktopTools?: boolean; conversationStore?: string; help?: boolean } {
     let rootPath: string | undefined;
     let port = 0;
+    let desktopTools = false;
+    let conversationStore: string | undefined;
     for (let index = 0; index < args.length; index++) {
         const arg = args[index];
         if (arg === '--root') {
@@ -2998,8 +3000,10 @@ function parseReaderMcpArgs(args: string[]): { rootPath?: string; port: number; 
             port = Number(arg.slice('--port='.length));
             continue;
         }
+        if (arg === '--desktop-tools') { desktopTools = true; continue; }
+        if (arg === '--conversation-store') { conversationStore = args[++index]; if (!conversationStore || !path.isAbsolute(conversationStore)) throw new Error('--conversation-store requires an absolute path.'); continue; }
         if (arg === '--help' || arg === 'help') {
-            console.log('Usage: math-workspace mcp [--root project-dir] [--port 0]');
+            console.log('Usage: math-workspace mcp [--root project-dir] [--port 0] [--desktop-tools]');
             return { port: 0, help: true };
         }
         throw new Error(`Unknown MCP option: ${arg}`);
@@ -3007,7 +3011,9 @@ function parseReaderMcpArgs(args: string[]): { rootPath?: string; port: number; 
     if (!Number.isInteger(port) || port < 0 || port > 65535) {
         throw new Error(`Invalid workspace port: ${port}`);
     }
-    return { rootPath: rootPath ? path.resolve(ROOT, rootPath) : undefined, port };
+    if (desktopTools && !rootPath) throw new Error('--desktop-tools requires an explicit project root.');
+    if (conversationStore && !desktopTools) throw new Error('--conversation-store requires --desktop-tools.');
+    return { rootPath: rootPath ? path.resolve(ROOT, rootPath) : undefined, port, desktopTools, conversationStore };
 }
 
 async function serveReaderMcp(args: string[]): Promise<void> {

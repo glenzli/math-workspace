@@ -3,6 +3,9 @@ import { testReaderReopen } from './reader-reopen.test.mjs';
 import { testReaderWatchStartup } from './reader-watch-startup.test.mjs';
 import { testReaderSourceContext } from './reader-source-context.test.mjs';
 import { testReaderProjects } from './reader-projects.test.mjs';
+import { testDesktopPreview } from './desktop-preview.test.mjs';
+import { testLeanAiReview } from './lean-ai-review.test.mjs';
+import { testSeminar } from './seminar.test.mjs';
 import { testReaderStartup } from './reader-startup.test.mjs';
 import { testReaderPlainMode } from './reader-plain-mode.test.mjs';
 import { testReaderFrontMatter } from './reader-front-matter.test.mjs';
@@ -189,7 +192,7 @@ async function stopReader(child) {
 }
 
 async function startMcp(root, options = {}) {
-    const child = spawn('node', [cliPath, 'mcp'], {
+    const child = spawn('node', [cliPath, 'mcp', ...(options.args || [])], {
         cwd: root,
         env: { ...process.env, ...(options.env || {}) },
         stdio: ['pipe', 'pipe', 'pipe']
@@ -706,6 +709,7 @@ async function testProjectKnowledgeRoles() {
     } finally {
         await stopReader(mcp.child);
     }
+
 }
 
 async function testSymbolCache() {
@@ -2126,6 +2130,23 @@ async function testReaderMcpServer() {
     } finally {
         await stopReader(mcp.child);
     }
+    const otherRoot = await makeWorkspace('desktop-mcp-other-project');
+    const desktopMcp = await startMcp(root, { args: ['--root', rootPath, '--desktop-tools'] });
+    try {
+        const tools = await desktopMcp.request('tools/list');
+        assert.deepEqual(tools.tools.map(tool => tool.name).sort(), [
+            'inspect_dependencies', 'inspect_lean_alignment', 'lookup_formal_object', 'lookup_knowledge', 'read_archives',
+            'read_lean_review_context', 'read_symbol_audit', 'submit_lean_review_candidates', 'verify'
+        ]);
+        const lookup = await desktopMcp.request('tools/call', { name: 'lookup_knowledge', arguments: { query: '紧致性' } });
+        assert.equal(lookup.isError, undefined, JSON.stringify(lookup));
+        const crossProject = await desktopMcp.request('tools/call', { name: 'lookup_knowledge', arguments: { query: '紧致性', projectRoot: otherRoot } });
+        assert.equal(crossProject.isError, true);
+        assert.match(crossProject.content[0].text, /different project/);
+        const crossLean = await desktopMcp.request('tools/call', { name: 'read_lean_review_context', arguments: { id: 'h-3333333333333333', projectRoot: otherRoot } });
+        assert.equal(crossLean.isError, true);
+        assert.match(crossLean.content[0].text, /different project/);
+    } finally { await stopReader(desktopMcp.child); }
 }
 async function testReaderPluginMcpConfig() {
     const pluginRoot = path.join(repoRoot, 'plugins', 'math-workspace');
@@ -3086,6 +3107,8 @@ const tests = [
     ['large Lean dependency probes and complete failure-aware graphs', testLeanDependencies],
     ['Symbol audit notation reuse, evidence and scoped distinctions', testSymbolAuditNotation],
     ['Lean review evidence, persistence and freshness', testLeanReviewBackend],
+    ['Lean AI review histories, incremental scopes and bounded native batches', testLeanAiReview],
+    ['Multi-model seminar independent analysis, moderation, intervention and project history', testSeminar],
     ['Lean human review Reader', testReaderLeanReview],
     ['Lean live source language service', testLeanLanguageBackend],
     ['Lean complete read-only source Reader', testReaderLeanSource],
@@ -3181,6 +3204,7 @@ const tests = [
     ['Reader mark retirement', testReaderMarkRetirement],
     ['local Reader launcher', testReaderLauncher],
     ['Reader recent-project history removal', testReaderProjects],
+    ['Desktop project windows and session navigation', testDesktopPreview],
     ['Codex file handler', testCodexFileHandler],
     ['page heading formatting', testPageHeadingFormatting],
     ['referenced resource exports, math fidelity and failure atomicity', testExportResources],

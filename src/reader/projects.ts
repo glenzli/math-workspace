@@ -1,14 +1,12 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import { defaultProjectStateFilePath } from './local-state';
+import { defaultProjectStateFilePath, withReaderStateLock, writeReaderState } from './local-state';
 
 const os = require('node:os');
 const nodeFs = require('node:fs');
 const { spawn } = require('node:child_process');
-const { randomBytes } = require('node:crypto');
 
 const MAX_RECENT_PROJECTS = 12;
-const pendingUpdates = new Map<string, Promise<void>>();
 
 export interface ReaderProjectRecord {
     rootPath: string;
@@ -117,19 +115,9 @@ export class ReaderProjectRegistry {
     }
 
     private async updateStored(update: (previous: ReaderProjectRecord[]) => ReaderProjectRecord[]): Promise<void> {
-        const next = (pendingUpdates.get(this.stateFilePath) || Promise.resolve()).then(async () => {
-            const projects = update(await this.readStored());
-            await fs.mkdir(path.dirname(this.stateFilePath), { recursive: true });
-            const temporary = `${this.stateFilePath}.${randomBytes(8).toString('hex')}.tmp`;
-            try {
-                await fs.writeFile(temporary, JSON.stringify({ version: 1, projects }, null, 2) + '\n', { encoding: 'utf8', flag: 'wx' });
-                await nodeFs.promises.rename(temporary, this.stateFilePath);
-            } finally { await fs.rm(temporary, { force: true }); }
+        await withReaderStateLock(this.stateFilePath, async () => {
+            await writeReaderState(this.stateFilePath, { version: 1, projects: update(await this.readStored()) });
         });
-        const settled = next.then(() => {}, () => {});
-        pendingUpdates.set(this.stateFilePath, settled);
-        void settled.then(() => { if (pendingUpdates.get(this.stateFilePath) === settled) pendingUpdates.delete(this.stateFilePath); });
-        return next;
     }
 
     private async isFormalProject(rootPath: string): Promise<boolean> {
